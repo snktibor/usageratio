@@ -19,12 +19,28 @@ test("dashboard shows the Claude view with 62.5% and machines", async ({ page })
   // exact: true — "Fable" alone is also a substring of "Fable sub-limit" and "Claude Fable 5.1" elsewhere on the page.
   await expect(page.getByText("Fable", { exact: true })).toBeVisible();
 
-  // Only the machines that report Claude usage show up under the Claude view (lib/demo/dataset.ts:
-  // build-box only reports deepseek/openai, so it is absent here). The machine table renders a
-  // mobile list (hidden at this viewport) and a desktop table; .last() is the one actually visible.
-  for (const machineId of ["mac-studio", "win-desktop", "thinkpad", "old-laptop"]) {
+  // Only the machines that report Claude usage without an account show up under this view
+  // (lib/demo/dataset.ts: build-box only reports deepseek/openai, and thinkpad's Claude goes to its
+  // Work account). The machine table renders a mobile list (hidden at this viewport) and a desktop
+  // table; .last() is the one actually visible.
+  for (const machineId of ["mac-studio", "win-desktop", "old-laptop"]) {
     await expect(page.getByText(machineId).last()).toBeVisible();
   }
+  await expect(page.getByText("thinkpad")).toHaveCount(0);
+});
+
+test("the picker groups Claude's account under it, and the account has a dashboard of its own", async ({ page }) => {
+  await page.goto("/en");
+
+  const picker = page.getByRole("combobox", { name: "AI account" });
+  const claude = picker.locator("optgroup", { hasText: "Work" });
+  await expect(claude).toHaveAttribute("label", "Claude");
+  await expect(claude.locator("option")).toHaveText(["no account", "Work"]);
+
+  await picker.selectOption("claude~3fa94c0b12de");
+  await expect(page.getByRole("region", { name: /Claude · Work/ }).first()).toBeVisible();
+  await expect(page.getByText("thinkpad").last()).toBeVisible();
+  await expect(page.getByText("mac-studio")).toHaveCount(0);
 });
 
 test("a group's row opens the chart of its machines, one group at a time", async ({ page }) => {
@@ -40,12 +56,12 @@ test("a group's row opens the chart of its machines, one group at a time", async
   await work.click();
   await expect(work).toHaveAttribute("aria-expanded", "true");
   await expect(chartOf("Work")).toBeVisible();
-  // Only Work's machines (lib/demo/dataset.ts): mac-studio is Personal's.
+  // Only Work's machines (lib/demo/dataset.ts): mac-studio is Personal's, thinkpad reports Claude as an account.
   const key = groups
     .locator(`#${await work.getAttribute("aria-controls")}`)
     .getByRole("list")
     .first();
-  await expect(key.getByRole("listitem")).toHaveText([/^win-desktop/, /^thinkpad/, /^old-laptop/]);
+  await expect(key.getByRole("listitem")).toHaveText([/^win-desktop/, /^old-laptop/]);
 
   // Opening another group closes this one.
   await personal.click();

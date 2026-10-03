@@ -38,19 +38,25 @@ export interface DemoProvider {
   models: Record<string, number>;
 }
 
+/**
+ * One Claude account a newer client reports apart (lib/providers.ts): the
+ * work machine's login. The other machines run the older client, without an
+ * account, so the demo shows both side by side.
+ */
+export const DEMO_WORK_ACCOUNT = "claude~3fa94c0b12de";
+
+const CLAUDE_MODELS = { "claude-opus-4-5-20251101": 5, "claude-sonnet-4-5-20250929": 3, "claude-fable-5-1": 2 };
+
 export const DEMO_PROVIDERS: readonly DemoProvider[] = [
-  {
-    id: "claude",
-    limit: 500_000,
-    models: { "claude-opus-4-5-20251101": 5, "claude-sonnet-4-5-20250929": 3, "claude-fable-5-1": 2 },
-  },
+  { id: "claude", limit: 500_000, models: CLAUDE_MODELS },
+  { id: DEMO_WORK_ACCOUNT, limit: 400_000, models: CLAUDE_MODELS },
   { id: "openai", limit: 500_000, models: { "gpt-5-codex": 4, "gpt-5-mini": 1 } },
   { id: "deepseek", limit: 300_000, models: { "deepseek-chat": 1 } },
   { id: "gemini", limit: 200_000, models: { "gemini-2.5-pro": 1 } },
 ];
 
 /** The providers whose days come split by clock hour: only Claude Code's, as `ccusage blocks` sees no other agent. */
-export const DEMO_HOURLY_PROVIDERS: readonly string[] = ["claude"];
+export const DEMO_HOURLY_PROVIDERS: readonly string[] = ["claude", DEMO_WORK_ACCOUNT];
 
 /**
  * A rough API-list-price, USD per token, for the models of the two providers
@@ -122,7 +128,7 @@ export const DEMO_MACHINES: readonly DemoMachine[] = [
     groupId: "Work",
     os: "linux",
     mode: "auto",
-    rates: { claude: 6_000, gemini: 1_300 },
+    rates: { [DEMO_WORK_ACCOUNT]: 6_000, gemini: 1_300 },
     weekdays: profile([8, 10, 0.6], [10, 12, 1], [12, 13, 0.2], [13, 18, 0.9], [18, 20, 0.4]),
     weekends: NOTHING,
     lastReportOffsetMs: null,
@@ -643,8 +649,11 @@ export function buildDemoDataset(now: Date, options: DemoOptions = {}): DemoData
       excludedProviders: { Lab: ["openai"] },
       subLimits: {
         claude: [{ id: "fable", name: "Fable", models: ["fable"], mode: "share", sharePercent: 40, limit: 200_000 }],
+        [DEMO_WORK_ACCOUNT]: [
+          { id: "fable", name: "Fable", models: ["fable"], mode: "share", sharePercent: 40, limit: 160_000 },
+        ],
       },
-      accountNames: {},
+      accountNames: { [DEMO_WORK_ACCOUNT]: "Work" },
       // Demo mode is read-only and never sends real webhooks: alerts stay off.
       alerts: { ...DEFAULT_ALERTS, thresholds: [...DEFAULT_ALERTS.thresholds] },
     },

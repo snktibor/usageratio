@@ -10,6 +10,7 @@ import {
   DEMO_MACHINES,
   DEMO_PROVIDERS,
   DEMO_TARGETS,
+  DEMO_WORK_ACCOUNT,
   type DemoDataset,
 } from "@/lib/demo/dataset";
 import { type KnownGroup, parseSettingsUpdate, resolveConfig, serializeSettings } from "@/lib/settings";
@@ -161,11 +162,11 @@ describe("buildDemoDataset", () => {
     }
   });
 
-  it("gives Claude and OpenAI a plausible cost estimate, and leaves the other providers without one", () => {
+  it("gives Claude (and its account) and OpenAI a plausible cost estimate, and leaves the other providers without one", () => {
     const withCost = new Set(
       reports.flatMap((report) => Object.keys(report.costs)).filter((providerId) => providerId !== ""),
     );
-    expect(withCost).toEqual(new Set(["claude", "openai"]));
+    expect(withCost).toEqual(new Set(["claude", DEMO_WORK_ACCOUNT, "openai"]));
     for (const report of reports) {
       for (const [providerId, cost] of Object.entries(report.costs)) {
         expect(cost, `${report.machineId} ${providerId} cost`).toBeGreaterThan(0);
@@ -177,7 +178,7 @@ describe("buildDemoDataset", () => {
 
   it("gives Claude and OpenAI's archived cycles a cost too, and leaves the others without one", () => {
     for (const entry of dataset.history) {
-      if (entry.providerId === "claude" || entry.providerId === "openai") {
+      if (["claude", DEMO_WORK_ACCOUNT, "openai"].includes(entry.providerId)) {
         expect(entry.summary.cost, `${entry.providerId} @ ${entry.summary.start}`).toBeGreaterThan(0);
       } else {
         expect(entry.summary.cost, `${entry.providerId} @ ${entry.summary.start}`).toBeUndefined();
