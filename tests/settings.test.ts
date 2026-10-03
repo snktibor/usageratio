@@ -630,8 +630,8 @@ describe("buildSettingsView", () => {
       timeZone: "America/New_York",
       providers: [
         { id: "claude", label: "Claude", models: ["claude-fable-5-1"] },
-        { id: "deepseek", label: "DeepSeek", models: [] },
         { id: "claude~3fa94c0b12de", label: "Claude", models: [] },
+        { id: "deepseek", label: "DeepSeek", models: [] },
       ],
       groups: [
         { id: "Work", color: "#ff00aa", hasReports: false },

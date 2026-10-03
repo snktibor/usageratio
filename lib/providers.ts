@@ -151,15 +151,30 @@ export function accountLabel(providerId: string, accountNames: Record<string, st
   return labelProviders([providerId], accountNames, "")[providerId]!.label;
 }
 
-/** Stable union: first appearance wins, invalid/duplicate ids are skipped; empty when nothing is known. */
+/**
+ * Stable union: first appearance wins, invalid/duplicate ids are skipped; empty when nothing is known.
+ * A provider's ids (itself and its accounts) are then kept together, where the first of them came:
+ * "claude, openai, claude~…" lists as "claude, claude~…, openai".
+ */
 export function mergeProviderIds(...sources: Iterable<string>[]): string[] {
   const result: string[] = [];
   for (const source of sources) {
     for (const value of source) {
       const id = normalizeProviderId(value);
       if (id && !result.includes(id)) result.push(id);
-      if (result.length === MAX_ACCOUNTS) return result;
+      if (result.length === MAX_ACCOUNTS) return groupByProvider(result);
     }
   }
-  return result;
+  return groupByProvider(result);
+}
+
+function groupByProvider(ids: string[]): string[] {
+  const byProvider = new Map<string, string[]>();
+  for (const id of ids) {
+    const base = baseProviderId(id);
+    const list = byProvider.get(base);
+    if (list) list.push(id);
+    else byProvider.set(base, [id]);
+  }
+  return [...byProvider.values()].flat();
 }

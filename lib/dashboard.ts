@@ -134,8 +134,6 @@ export interface ProviderDashboardModel {
   label: string;
   /** The provider's own label, "Claude": the account picker groups by it. */
   providerLabel: string;
-  /** The account's part of `label` ("Work", "3fa94c", or "no account" next to accounts); null for a provider alone. */
-  accountLabel: string | null;
   dashboard: DashboardModel;
   /** The provider's own ground-truth figure, typed on some browser; null while none is stored for this cycle. */
   officialEntry: OfficialEntryView | null;
@@ -349,12 +347,11 @@ export function buildProviderDashboards(
   return visible.map((providerId) => {
     const counts = (groupId: string) => countsForProvider(config.excludedProviders, groupId, providerId);
     const subLimits = subLimitsOf(config, providerId);
-    const { label, provider, account } = labels[providerId]!;
+    const { label, provider } = labels[providerId]!;
     return {
       id: providerId,
       label,
       providerLabel: provider,
-      accountLabel: account,
       dashboard: buildDashboard(
         now,
         configForProvider(config, providerId),

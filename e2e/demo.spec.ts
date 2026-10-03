@@ -35,7 +35,7 @@ test("the picker groups Claude's account under it, and the account has a dashboa
   const picker = page.getByRole("combobox", { name: "AI account" });
   const claude = picker.locator("optgroup", { hasText: "Work" });
   await expect(claude).toHaveAttribute("label", "Claude");
-  await expect(claude.locator("option")).toHaveText(["no account", "Work"]);
+  await expect(claude.locator("option")).toHaveText(["Claude · no account", "Claude · Work"]);
 
   await picker.selectOption("claude~3fa94c0b12de");
   await expect(page.getByRole("region", { name: /Claude · Work/ }).first()).toBeVisible();

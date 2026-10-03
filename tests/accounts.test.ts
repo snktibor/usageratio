@@ -58,6 +58,18 @@ describe("account ids", () => {
     expect(accountLabel("claude", {})).toBe("Claude");
   });
 
+  it("are listed next to their provider, where the first of them came", () => {
+    expect(mergeProviderIds(["claude", "openai", HOME, "deepseek", "openai~0123456789ab", WORK])).toEqual([
+      "claude",
+      HOME,
+      WORK,
+      "openai",
+      "openai~0123456789ab",
+      "deepseek",
+    ]);
+    expect(mergeProviderIds([WORK, "openai", "claude"])).toEqual([WORK, "claude", "openai"]);
+  });
+
   it("raise the store-wide cap above the per-report one", () => {
     const ids = Array.from({ length: MAX_ACCOUNTS + 5 }, (_, i) => `claude~${String(i).padStart(12, "0")}`);
     expect(mergeProviderIds(ids)).toHaveLength(MAX_ACCOUNTS);
@@ -128,7 +140,7 @@ describe("accounts on the settings panel and the dashboard", () => {
     expect(toRequest(tooLong)).toMatchObject({ problem: { code: "invalid_account_name" } });
   });
 
-  it("give every dashboard its label, and its provider and account apart for the picker", () => {
+  it("give every dashboard its label, and its provider's apart for the picker to group by", () => {
     const dashboards = buildProviderDashboards(
       new Date("2026-09-23T00:00:00Z"),
       config,
@@ -138,12 +150,10 @@ describe("accounts on the settings panel and the dashboard", () => {
       undefined,
       "fiók nélkül",
     );
-    expect(
-      dashboards.map(({ id, label, providerLabel, accountLabel }) => [id, label, providerLabel, accountLabel]),
-    ).toEqual([
-      ["claude", "Claude · fiók nélkül", "Claude", "fiók nélkül"],
-      [WORK, "Claude · Work", "Claude", "Work"],
-      [HOME, "Claude · 012345", "Claude", "012345"],
+    expect(dashboards.map(({ id, label, providerLabel }) => [id, label, providerLabel])).toEqual([
+      ["claude", "Claude · fiók nélkül", "Claude"],
+      [WORK, "Claude · Work", "Claude"],
+      [HOME, "Claude · 012345", "Claude"],
     ]);
   });
 });

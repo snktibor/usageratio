@@ -55,9 +55,10 @@ export function AccountsSection({
 
       {accounts.length > 0 && (
         <>
-          <h3 id={`${titleId}-accounts`} className="mt-8 font-medium">
+          {/* An h4: the panel hides this section's h3, which repeats the group's own title. */}
+          <h4 id={`${titleId}-accounts`} className="mt-8 font-medium">
             {t("account_names_heading")}
-          </h3>
+          </h4>
           <p className="mt-1 text-sm text-ink-3">{t("account_names_explanation")}</p>
           <ul aria-labelledby={`${titleId}-accounts`} className="mt-3 border-t border-hairline">
             {accounts.map(({ provider, code }) => (

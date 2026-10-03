@@ -146,7 +146,6 @@ async function loadDashboard(requestedStartMs: number | null): Promise<Dashboard
       id: providerId,
       label: labels[providerId]!.label,
       providerLabel: labels[providerId]!.provider,
-      accountLabel: labels[providerId]!.account,
       summary: (historyByProvider[providerId] ?? []).find((entry) => entry.start === selected.startMs) ?? null,
     }));
   }

@@ -3,9 +3,9 @@ import { describe, expect, it, vi } from "vitest";
 import { AccountSelect } from "@/components/account-select";
 
 const OPTIONS = [
-  { id: "claude", label: "Claude · no account", providerLabel: "Claude", accountLabel: "no account" },
-  { id: "deepseek", label: "DeepSeek", providerLabel: "DeepSeek", accountLabel: null },
-  { id: "claude~3fa94c0b12de", label: "Claude · Work", providerLabel: "Claude", accountLabel: "Work" },
+  { id: "claude", label: "Claude · no account", providerLabel: "Claude" },
+  { id: "deepseek", label: "DeepSeek", providerLabel: "DeepSeek" },
+  { id: "claude~3fa94c0b12de", label: "Claude · Work", providerLabel: "Claude" },
 ];
 
 describe("AccountSelect", () => {
@@ -15,9 +15,10 @@ describe("AccountSelect", () => {
     const select = screen.getByRole("combobox");
     const groups = select.querySelectorAll("optgroup");
     expect([...groups].map((group) => group.label)).toEqual(["Claude"]);
+    // The whole label, in the group too: a closed picker shows the chosen option without its group.
     expect([...groups[0]!.querySelectorAll("option")].map((option) => option.textContent)).toEqual([
-      "no account",
-      "Work",
+      "Claude · no account",
+      "Claude · Work",
     ]);
     expect(screen.getByRole("option", { name: "DeepSeek" }).parentElement).toBe(select);
 
