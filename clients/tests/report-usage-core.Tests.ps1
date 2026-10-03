@@ -188,3 +188,106 @@ Describe 'the fake ccusage/npx used above' {
         $LASTEXITCODE | Should -Be 1
     }
 }
+
+Describe 'report-usage-core.ps1 with accounts' {
+    BeforeAll {
+        # A stub /api/usage: GET answers the cycle, listing the accounts feature
+        # unless the path starts with /old (an older server). Started with Node,
+        # which the core needs anyway; it writes the port it got to a file.
+        $script:StubDir = Join-Path ([IO.Path]::GetTempPath()) ("usageratio-ci-stub-" + [Guid]::NewGuid())
+        New-Item -ItemType Directory -Path $script:StubDir -Force | Out-Null
+        $stubScript = Join-Path $script:StubDir 'stub.js'
+        $portFile = Join-Path $script:StubDir 'port'
+        @'
+const http = require("node:http");
+const fs = require("node:fs");
+const server = http.createServer((request, response) => {
+  const old = request.url.startsWith("/old");
+  response.writeHead(200, { "Content-Type": "application/json" });
+  response.end(JSON.stringify({
+    tokenMode: "snapshot",
+    ...(old ? {} : { features: ["accounts"] }),
+    providers: ["claude"],
+    cycle: { start: "2026-01-05T00:00:00.000Z", sinceDate: "2026-01-05", timeZone: "UTC" },
+  }));
+});
+server.listen(0, "127.0.0.1", () => fs.writeFileSync(process.argv[2], String(server.address().port)));
+'@ | Set-Content -LiteralPath $stubScript -Encoding ASCII
+        $node = (Get-Command node).Source
+        $startArgs = @{ FilePath = $node; ArgumentList = @("`"$stubScript`"", "`"$portFile`""); PassThru = $true }
+        # -WindowStyle exists on Windows only: elsewhere there is no console window to hide.
+        if ($script:OnWindows) { $startArgs.WindowStyle = 'Hidden' }
+        $script:Stub = Start-Process @startArgs
+        for ($i = 0; $i -lt 100 -and -not (Test-Path -LiteralPath $portFile); $i++) { Start-Sleep -Milliseconds 100 }
+        $script:StubPort = (Get-Content -LiteralPath $portFile -Raw).Trim()
+
+        # On macOS/Linux the variable is PATH, case and all: the suite's $env:Path does not reach it.
+        $script:SavedUnixPath = $env:PATH
+        if (-not $script:OnWindows) { $env:PATH = "$script:ToolsDir$([IO.Path]::PathSeparator)$env:PATH" }
+
+        $script:ParserPath = Join-Path $script:RepoRoot 'clients/shared/ccusage-providers.cjs'
+        function Get-AccountId([string]$Provider, [string]$Raw) {
+            $hash = & node -e "process.stdout.write(require(process.argv[1]).accountHash(process.argv[2], process.argv[3]))" $script:ParserPath $Provider $Raw
+            return "$Provider~$hash"
+        }
+
+        # Two Claude Code config directories, one account each, each with its own usage.
+        $script:WorkDir = Join-Path $script:HomeDir 'claude-work'
+        $script:PersonalDir = Join-Path $script:HomeDir 'claude-home'
+        foreach ($entry in @(@($script:WorkDir, 'work-1', 300), @($script:PersonalDir, 'home-1', 50))) {
+            New-Item -ItemType Directory -Path (Join-Path $entry[0] 'projects') -Force | Out-Null
+            @{ oauthAccount = @{ accountUuid = $entry[1]; organizationUuid = 'org'; emailAddress = 'a@b.c' } } |
+                ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $entry[0] '.claude.json') -Encoding ASCII
+            $daily = '{"daily":[{"period":"2026-01-05","agents":[{"agent":"claude","modelsUsed":["claude-opus-5"],"totalTokens":' +
+                $entry[2] + '},{"agent":"codex","modelsUsed":["gpt-5-codex"],"totalTokens":500}]}]}'
+            Set-Content -LiteralPath (Join-Path $entry[0] 'ccusage-daily.json') -Value $daily -Encoding ASCII
+        }
+        $script:WorkId = Get-AccountId 'claude' 'work-1:org'
+        $script:PersonalId = Get-AccountId 'claude' 'home-1:org'
+
+        $writeConfig = {
+            param([string]$Name, [string]$Path)
+            $file = Join-Path $script:HomeDir $Name
+            @{
+                apiUrl     = "http://127.0.0.1:$($script:StubPort)$Path"
+                apiToken   = 'test-token'
+                machineId  = 'test-machine'
+                groupId    = 'Test Group'
+                claudeDirs = "$($script:WorkDir),$($script:PersonalDir)"
+                # No Codex login anywhere: its usage goes out without an account.
+                codexDirs  = (Join-Path $script:HomeDir 'no-codex')
+            } | ConvertTo-Json -Compress | Set-Content -LiteralPath $file -Encoding UTF8
+            return $file
+        }
+        $script:AccountsConfig = & $writeConfig 'config-accounts.json' '/api/usage'
+        $script:OldServerConfig = & $writeConfig 'config-old-server.json' '/old/api/usage'
+    }
+
+    AfterAll {
+        if (-not $script:OnWindows) { $env:PATH = $script:SavedUnixPath }
+        if ($script:Stub) { Stop-Process -Id $script:Stub.Id -Force -ErrorAction SilentlyContinue }
+        Remove-Item -LiteralPath $script:StubDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+
+    It 'reports each config directory''s Claude account apart, and Codex once, keeping no ledger on a dry run' {
+        $result = Invoke-Core -Arguments @('-DryRun', '-ConfigPath', $script:AccountsConfig)
+
+        $result.ExitCode | Should -Be 0 -Because (Get-Content -LiteralPath $script:LogFile -Raw -ErrorAction SilentlyContinue)
+        $providers = ($result.Output | ConvertFrom-Json).providers
+        $providers.($script:WorkId) | Should -Be 300
+        $providers.($script:PersonalId) | Should -Be 50
+        $providers.openai | Should -Be 500
+        @($providers.PSObject.Properties).Count | Should -Be 3
+        Test-Path -LiteralPath (Join-Path $script:HomeDir 'accounts-state.json') | Should -BeFalse
+    }
+
+    It 'sends no account to a server that does not take them' {
+        $result = Invoke-Core -Arguments @('-DryRun', '-ConfigPath', $script:OldServerConfig)
+
+        $result.ExitCode | Should -Be 0 -Because (Get-Content -LiteralPath $script:LogFile -Raw -ErrorAction SilentlyContinue)
+        $providers = ($result.Output | ConvertFrom-Json).providers
+        $providers.claude | Should -Be 350
+        $providers.openai | Should -Be 500
+        @($providers.PSObject.Properties).Count | Should -Be 2
+    }
+}

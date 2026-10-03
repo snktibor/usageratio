@@ -522,6 +522,8 @@
     "token_desc": "A szerver <Code>USAGE_API_TOKEN</Code> értéke, minden gépen ugyanaz. Beállított gépen itt találod: <Code>{mac}</Code> (macOS/Linux) vagy <Code><BreakablePath></BreakablePath></Code> (Windows). Újratelepítéskor Enterrel megtartható. A <strong>Token másolása</strong> gomb a Beállításokban tárolt, titkosított másolatot adja.",
     "update": "Frissítés",
     "update_desc": "Futtasd újra a telepítőt egy friss csomaggal: a gép azonosítója megmarad.",
+    "accounts": "Fiókok",
+    "accounts_desc": "A kliens azt is jelenti, melyik Claude Code- vagy Codex-fiókba van bejelentkezve a gép: névtelen kóddal, e-mail-cím nélkül. A dashboardon így minden fióknak saját kerete lesz. A ki- és bejelentkezéses fiókváltás magától működik: a használat ahhoz a fiókhoz kerül, amelyik a jelentéskor be van jelentkezve, ezért váltás előtt futtass jelentést. Ha fiókonként külön konfigurációs mappát használsz, sorold fel őket vesszővel elválasztva így: <Code>{setting}</Code>, a <Code>{config}</Code> fájlban.",
     "log": "Napló",
     "uninstall": "Eltávolítás",
     "uninstall_command": "Az eltávolítás parancsa",

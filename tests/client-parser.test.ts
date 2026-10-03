@@ -6,7 +6,12 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { MAX_REPORT_DAYS } from "@/lib/days";
 import { MAX_MODELS_PER_REPORT, MAX_MODELS_PER_PROVIDER as SERVER_MAX_MODELS_PER_PROVIDER } from "@/lib/models";
-import { PROVIDER_LABELS, MAX_PROVIDERS as SERVER_MAX_PROVIDERS } from "@/lib/providers";
+import {
+  ACCOUNT_HASH_LENGTH,
+  normalizeProviderId,
+  PROVIDER_LABELS,
+  MAX_PROVIDERS as SERVER_MAX_PROVIDERS,
+} from "@/lib/providers";
 
 const require = createRequire(import.meta.url);
 type ModelMap = Record<string, Record<string, number>>;
@@ -358,6 +363,20 @@ describe("provider registry", () => {
     }
   });
 
+  it("gives an account only to a registry provider, and builds the ids the server accepts", () => {
+    const { AGENT_ACCOUNTS, accountHash } = require("../clients/shared/ccusage-providers.cjs") as {
+      AGENT_ACCOUNTS: Record<string, { provider: string }>;
+      accountHash: (provider: string, raw: string) => string;
+    };
+    for (const { provider } of Object.values(AGENT_ACCOUNTS)) {
+      expect(PROVIDERS.map((entry) => entry.id)).toContain(provider);
+      expect(normalizeProviderId(`${provider}~${accountHash(provider, "x")}`)).toBe(
+        `${provider}~${accountHash(provider, "x")}`,
+      );
+    }
+    expect(ACCOUNT_HASH_LENGTH).toBe(12);
+  });
+
   it("keeps its limits equal to the server's (lib/providers.ts, lib/models.ts, lib/days.ts)", () => {
     expect(MAX_PROVIDERS).toBe(SERVER_MAX_PROVIDERS);
     expect(MAX_MODELS_PER_PROVIDER).toBe(SERVER_MAX_MODELS_PER_PROVIDER);
@@ -616,4 +635,330 @@ describe("ccusage split by hour", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 30_000);
+});
+
+describe("accounts (clients/shared/ccusage-providers.cjs buildReport)", () => {
+  type Report = {
+    providers: Record<string, number>;
+    models: ModelMap;
+    days: DayMap;
+    costs: CostMap;
+    modelCosts: ModelCostMap;
+  };
+  const accounts = require("../clients/shared/ccusage-providers.cjs") as {
+    accountHash: (provider: string, raw: string) => string;
+    buildReport: (options: Record<string, unknown>) => Report;
+    claudeAccount: (dir: string) => string | null;
+    codexAccount: (dir: string) => string | null;
+    splitDirs: (value: string) => string[];
+  };
+  const CYCLE_START = "2026-09-21T00:00:00Z";
+
+  function scratch(): string {
+    return mkdtempSync(join(tmpdir(), "usageratio-accounts-"));
+  }
+
+  function writeJson(file: string, value: unknown) {
+    writeFileSync(file, JSON.stringify(value));
+  }
+
+  /** A Claude Code config directory logged in to `account` (an OAuth login), or with an API key (null). */
+  function claudeLogin(dir: string, account: string | null, organization = "org-1") {
+    writeJson(join(dir, ".claude.json"), {
+      userID: "f".repeat(64),
+      ...(account && {
+        oauthAccount: {
+          accountUuid: account,
+          organizationUuid: organization,
+          emailAddress: "someone@example.com",
+          displayName: "Someone",
+        },
+      }),
+    });
+  }
+
+  /** One unified (--by-agent) daily row. */
+  function row(date: string, agents: { agent: string; model: string; tokens: number }[]) {
+    return {
+      period: date,
+      agents: agents.map(({ agent, model, tokens }) => ({
+        agent,
+        modelsUsed: [model],
+        modelBreakdowns: [{ modelName: model, inputTokens: tokens, outputTokens: 0 }],
+      })),
+    };
+  }
+
+  function report(workDir: string, options: Record<string, unknown>): Report {
+    return accounts.buildReport({
+      workDir,
+      cycleStart: CYCLE_START,
+      timeZone: "UTC",
+      fallbacks: [],
+      accounts: true,
+      commit: true,
+      stateFile: join(workDir, "state.json"),
+      ...options,
+    });
+  }
+
+  it("reads the logged-in Claude Code account, and none with an API key", () => {
+    const dir = scratch();
+    try {
+      claudeLogin(dir, "acc-1");
+      expect(accounts.claudeAccount(dir)).toBe("acc-1:org-1");
+      claudeLogin(dir, null);
+      expect(accounts.claudeAccount(dir)).toBeNull();
+      // A legacy .config.json in the directory is the one Claude Code reads.
+      claudeLogin(dir, "acc-1");
+      writeJson(join(dir, ".config.json"), { oauthAccount: { accountUuid: "acc-legacy" } });
+      expect(accounts.claudeAccount(dir)).toBe("acc-legacy:");
+      expect(accounts.claudeAccount(join(dir, "missing"))).toBeNull();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("reads the logged-in Codex account, and none with an API key or without auth.json", () => {
+    const dir = scratch();
+    try {
+      expect(accounts.codexAccount(dir)).toBeNull();
+      writeJson(join(dir, "auth.json"), {
+        auth_mode: "chatgpt",
+        OPENAI_API_KEY: null,
+        tokens: { id_token: "x.y.z", access_token: "x.y.z", refresh_token: "r", account_id: "ws-1" },
+      });
+      expect(accounts.codexAccount(dir)).toBe("ws-1");
+      writeJson(join(dir, "auth.json"), { auth_mode: "apikey", OPENAI_API_KEY: "sk-test", tokens: null });
+      expect(accounts.codexAccount(dir)).toBeNull();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("sends a short hash of the account, never the raw ids or the email address", () => {
+    const hash = accounts.accountHash("claude", "acc-1:org-1");
+    expect(hash).toMatch(/^[0-9a-f]{12}$/);
+    expect(accounts.accountHash("claude", "acc-1:org-2")).not.toBe(hash);
+    expect(accounts.accountHash("openai", "acc-1:org-1")).not.toBe(hash);
+  });
+
+  it("splits a list of config directories, the default when none is set", () => {
+    expect(accounts.splitDirs("")).toEqual([""]);
+    expect(accounts.splitDirs(" /a/ , /b ,/a")).toEqual(["/a", "/b"]);
+  });
+
+  it("gives an account only what is new since the last report: a log-out and log-in moves nothing over", () => {
+    const work = scratch();
+    const claudeDir = scratch();
+    try {
+      const options = { claudeDirs: claudeDir, codexDirs: join(claudeDir, "no-codex") };
+      const work1 = accounts.accountHash("claude", "work-1:org-w");
+      const home1 = accounts.accountHash("claude", "home-1:org-h");
+
+      // Logged in to the work account: the whole cycle so far is its.
+      claudeLogin(claudeDir, "work-1", "org-w");
+      writeJson(join(work, "run-0-daily.json"), {
+        daily: [row("2026-09-21", [{ agent: "claude", model: "claude-opus-5", tokens: 100 }])],
+      });
+      expect(report(work, options).providers).toEqual({ [`claude~${work1}`]: 100 });
+
+      // Logged out and in to the personal account, in the same directory: only the new usage is its.
+      claudeLogin(claudeDir, "home-1", "org-h");
+      writeJson(join(work, "run-0-daily.json"), {
+        daily: [
+          row("2026-09-21", [{ agent: "claude", model: "claude-opus-5", tokens: 100 }]),
+          row("2026-09-22", [
+            { agent: "claude", model: "claude-opus-5", tokens: 40 },
+            // DeepSeek run through Claude Code is not the Claude login's.
+            { agent: "claude", model: "deepseek-v4", tokens: 7 },
+            // Claude models through another agent are not on the Claude login either.
+            { agent: "opencode", model: "claude-sonnet-5", tokens: 3 },
+          ]),
+        ],
+      });
+      const second = report(work, options);
+      expect(second.providers).toEqual({ [`claude~${work1}`]: 100, [`claude~${home1}`]: 40, claude: 3, deepseek: 7 });
+      expect(second.days["2026-09-21"]?.providers).toEqual({ [`claude~${work1}`]: 100 });
+      expect(second.days["2026-09-22"]?.providers).toEqual({ [`claude~${home1}`]: 40, claude: 3, deepseek: 7 });
+      expect(second.models[`claude~${home1}`]).toEqual({ "claude-opus-5": 40 });
+
+      // The same reading again changes nothing; more of it goes to the account logged in now.
+      expect(report(work, options).providers).toEqual(second.providers);
+      writeJson(join(work, "run-0-daily.json"), {
+        daily: [
+          row("2026-09-21", [{ agent: "claude", model: "claude-opus-5", tokens: 100 }]),
+          row("2026-09-22", [{ agent: "claude", model: "claude-opus-5", tokens: 65 }]),
+        ],
+      });
+      expect(report(work, options).providers).toEqual({ [`claude~${work1}`]: 100, [`claude~${home1}`]: 65 });
+
+      // A dry run reads but keeps no ledger: the next real report still starts from the last one.
+      claudeLogin(claudeDir, "work-1", "org-w");
+      writeJson(join(work, "run-0-daily.json"), {
+        daily: [
+          row("2026-09-21", [{ agent: "claude", model: "claude-opus-5", tokens: 100 }]),
+          row("2026-09-22", [{ agent: "claude", model: "claude-opus-5", tokens: 70 }]),
+        ],
+      });
+      expect(report(work, { ...options, commit: false }).providers).toEqual({
+        [`claude~${work1}`]: 105,
+        [`claude~${home1}`]: 65,
+      });
+      expect(report(work, options).providers).toEqual({ [`claude~${work1}`]: 105, [`claude~${home1}`]: 65 });
+
+      // A new cycle starts over: what it has so far goes to the account logged in now.
+      writeJson(join(work, "run-0-daily.json"), {
+        daily: [row("2026-09-28", [{ agent: "claude", model: "claude-opus-5", tokens: 9 }])],
+      });
+      expect(report(work, { ...options, cycleStart: "2026-09-28T00:00:00Z" }).providers).toEqual({
+        [`claude~${work1}`]: 9,
+      });
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+      rmSync(claudeDir, { recursive: true, force: true });
+    }
+  });
+
+  it("splits separate config directories exactly, one run each, the other agents counted once", () => {
+    const work = scratch();
+    const dirA = scratch();
+    const dirB = scratch();
+    try {
+      claudeLogin(dirA, "work-1", "org-w");
+      claudeLogin(dirB, "home-1", "org-h");
+      // The second run sees the other agents again (ccusage reads them all): only its Claude rows count.
+      writeJson(join(work, "run-0-daily.json"), {
+        daily: [
+          row("2026-09-21", [
+            { agent: "claude", model: "claude-opus-5", tokens: 100 },
+            { agent: "codex", model: "gpt-5.5", tokens: 20 },
+          ]),
+        ],
+      });
+      writeJson(join(work, "run-1-daily.json"), {
+        daily: [
+          row("2026-09-21", [
+            { agent: "claude", model: "claude-opus-5", tokens: 30 },
+            { agent: "codex", model: "gpt-5.5", tokens: 20 },
+          ]),
+        ],
+      });
+      const result = report(work, { claudeDirs: `${dirA},${dirB}`, codexDirs: join(dirA, "no-codex") });
+      expect(result.providers).toEqual({
+        [`claude~${accounts.accountHash("claude", "work-1:org-w")}`]: 100,
+        [`claude~${accounts.accountHash("claude", "home-1:org-h")}`]: 30,
+        openai: 20,
+      });
+    } finally {
+      for (const dir of [work, dirA, dirB]) rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("sends no account at all to a server that does not take them, exactly what the older client sent", () => {
+    const work = scratch();
+    const claudeDir = scratch();
+    try {
+      claudeLogin(claudeDir, "work-1");
+      const daily = {
+        daily: [
+          row("2026-09-21", [
+            { agent: "claude", model: "claude-opus-5", tokens: 100 },
+            { agent: "claude", model: "deepseek-v4", tokens: 7 },
+          ]),
+        ],
+      };
+      writeJson(join(work, "run-0-daily.json"), daily);
+      const result = report(work, { claudeDirs: claudeDir, codexDirs: join(claudeDir, "x"), accounts: false });
+      expect(result.providers).toEqual(parseCcusageProviders(daily));
+      expect(result.days).toEqual(parseCcusageDays(daily));
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+      rmSync(claudeDir, { recursive: true, force: true });
+    }
+  });
+
+  it("lays Claude Code's hours over the account's days, through the CLI", () => {
+    const work = scratch();
+    const claudeDir = scratch();
+    try {
+      claudeLogin(claudeDir, "work-1");
+      writeJson(join(work, "run-0-daily.json"), {
+        daily: [row("2026-09-21", [{ agent: "claude", model: "claude-opus-5", tokens: 100 }])],
+      });
+      writeJson(join(work, "run-0-blocks.json"), {
+        blocks: [
+          {
+            startTime: "2026-09-21T09:00:00.000Z",
+            endTime: "2026-09-21T10:00:00.000Z",
+            totalTokens: 60,
+            models: ["claude-opus-5"],
+          },
+          {
+            startTime: "2026-09-21T10:00:00.000Z",
+            endTime: "2026-09-21T11:00:00.000Z",
+            totalTokens: 40,
+            models: ["claude-opus-5"],
+          },
+        ],
+      });
+      const out = execFileSync(
+        "node",
+        [
+          PARSER,
+          "report",
+          `--work-dir=${work}`,
+          `--claude-dirs=${claudeDir}`,
+          `--codex-dirs=${join(claudeDir, "x")}`,
+          `--cycle-start=${CYCLE_START}`,
+          "--time-zone=UTC",
+          "--fallbacks=",
+          "--accounts=1",
+          `--state=${join(work, "state.json")}`,
+          "--commit=1",
+        ],
+        { encoding: "utf8" },
+      );
+      const id = `claude~${accounts.accountHash("claude", "work-1:org-1")}`;
+      expect(JSON.parse(out)).toEqual({ [id]: 100 });
+      const days = JSON.parse(execFileSync("cat", [join(work, "days.json")], { encoding: "utf8" }));
+      expect(days["2026-09-21"].hours).toEqual({
+        [id]: { "2026-09-21T09:00:00Z": 60, "2026-09-21T10:00:00Z": 40 },
+      });
+      // The payload command takes the account's split as it is.
+      const payload = JSON.parse(
+        execFileSync(
+          "node",
+          [
+            PARSER,
+            "payload",
+            "mac",
+            "Personal",
+            "2026-09-21T12:00:00Z",
+            join(work, "models.json"),
+            join(work, "days.json"),
+          ],
+          { input: out, encoding: "utf8" },
+        ),
+      );
+      expect(payload.providers).toEqual({ [id]: 100 });
+      expect(payload.days["2026-09-21"].hours[id]).toBeDefined();
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+      rmSync(claudeDir, { recursive: true, force: true });
+    }
+  });
+
+  it("reads whether the server takes accounts from its cycle answer", () => {
+    const ask = (body: unknown) =>
+      execFileSync("node", [PARSER, "cycle-accounts"], { input: JSON.stringify(body), encoding: "utf8" });
+    expect(ask({ features: ["accounts"], providers: [] })).toBe("1");
+    expect(ask({ providers: [] })).toBe("0");
+    expect(
+      execFileSync("node", [PARSER, "cycle-providers"], {
+        input: JSON.stringify({ providers: ["claude", "claude~3fa94c0b12de", "openai"] }),
+        encoding: "utf8",
+      }),
+    ).toBe("claude,openai");
+  });
 });

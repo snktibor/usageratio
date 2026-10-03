@@ -15,8 +15,16 @@
         "apiUrl":    "https://usageratio.example.com/api/usage",
         "apiToken":  "<the server's USAGE_API_TOKEN>",
         "machineId": "win-desktop",
-        "groupId":   "Work"
+        "groupId":   "Work",
+        "claudeDirs": "C:\\Users\\me\\.claude,C:\\Users\\me\\.claude-work",
+        "codexDirs":  ""
       }
+
+    claudeDirs/codexDirs are optional: one Claude Code / Codex config directory
+    per account (CLAUDE_CONFIG_DIR / CODEX_HOME each), comma-separated. Empty: the
+    one this task runs with. Logging out of one account and into another in the
+    same directory works too: %USERPROFILE%\.usageratio\accounts-state.json keeps
+    which account was given what this cycle (USAGERATIO_STATE_FILE overrides it).
 
   Log: %USERPROFILE%\.usageratio\usageratio.log (USAGERATIO_LOG_FILE overrides it)
   Exit codes: 0 sent, 1 sending failed, 2 bad usage/config, 3 token reader failed
@@ -98,8 +106,26 @@ function Invoke-Ccusage {
   return $null
 }
 
+# The config directories in $Value ("a,b"), numbered the way the parser numbers its runs;
+# one empty entry (the agent's default) when none is set.
+function Get-ConfigDirList {
+  param([string]$Value, [string]$Node)
+  $dirs = @(& $Node $parserPath split-dirs "--value=$Value")
+  if ($LASTEXITCODE -ne 0 -or $dirs.Count -eq 0) { return , @('') }
+  return , @($dirs | ForEach-Object { [string]$_ })
+}
+
+# Runs ccusage's unified daily report, once per configured config directory (see
+# claudeDirs/codexDirs), and has the shared parser turn every model/source into a
+# provider snapshot, each logged-in Claude Code and Codex account apart when the
+# server takes accounts. The splits by model, by day (Claude Code's also by hour,
+# from ccusage's one-hour blocks) and, opted in, by cost land in $script:modelsJson,
+# $script:daysJson and $script:costsJson. Mirrors read_provider_tokens in report-usage-core.sh.
 function Read-ProviderUsage {
-  param([string]$SinceDate, [string]$TimeZone, [string]$FallbackProviders, [string]$CycleStart, [bool]$Cost)
+  param(
+    [string]$SinceDate, [string]$TimeZone, [string]$FallbackProviders, [string]$CycleStart, [bool]$Cost,
+    [string]$ClaudeDirs, [string]$CodexDirs, [bool]$Accounts, [string]$StateFile, [bool]$Commit
+  )
   if (-not (Test-Path -LiteralPath $parserPath)) {
     throw "$parserPath is missing; install it next to this script."
   }
@@ -108,57 +134,90 @@ function Read-ProviderUsage {
   if (-not $node) { throw 'Node.js was not found in PATH.' }
   $attempts = Get-CcusageAttemptList
 
-  $errorFile = Join-Path ([IO.Path]::GetTempPath()) ("usageratio-ccusage-{0}.log" -f [Guid]::NewGuid())
-  $blocksFile = Join-Path ([IO.Path]::GetTempPath()) ("usageratio-blocks-{0}.json" -f [Guid]::NewGuid())
+  $workDir = Join-Path ([IO.Path]::GetTempPath()) ("usageratio-{0}" -f [Guid]::NewGuid())
+  New-Item -ItemType Directory -Path $workDir | Out-Null
+  $errorFile = Join-Path $workDir 'ccusage-error.log'
+  $savedClaudeDir = $env:CLAUDE_CONFIG_DIR
+  $savedCodexHome = $env:CODEX_HOME
   # Windows PowerShell 5.1 turns every redirected stderr line of a native command
   # (an npm notice, a Node deprecation warning) into a terminating error under
   # 'Stop'. Relaxed for this function only: the exit codes below decide instead.
   $ErrorActionPreference = 'Continue'
   try {
-    # Claude Code's usage by clock hour, read before the daily report so the hours
-    # never run ahead of the days. Optional: without it the days are sent whole.
-    $blocksArgs = @('blocks', '--json', '--offline', '--session-length', '1', '--since', ($SinceDate -replace '-', ''), '--timezone', $TimeZone)
-    try {
-      $blocksRaw = Invoke-Ccusage -Attempts $attempts -CcusageArgs $blocksArgs
-      if ($blocksRaw) { [IO.File]::WriteAllText($blocksFile, $blocksRaw) }
-    } catch { Write-Verbose "The hourly split is optional: without it the days stay whole. ($($_.Exception.Message))" }
-    $hourlyArgs = @()
-    if ($CycleStart -and (Test-Path -LiteralPath $blocksFile)) { $hourlyArgs = @($blocksFile, $CycleStart, $TimeZone) }
-    # Windows PowerShell 5.1 drops an empty argument, which would shift the ones after it.
-    if (-not $FallbackProviders) { $FallbackProviders = ',' }
+    $claudeDirList = Get-ConfigDirList -Value $ClaudeDirs -Node $node.Source
+    $codexDirList = Get-ConfigDirList -Value $CodexDirs -Node $node.Source
+    $runs = [Math]::Max($claudeDirList.Count, $codexDirList.Count)
 
+    $blocksArgs = @('blocks', '--json', '--offline', '--session-length', '1', '--since', ($SinceDate -replace '-', ''), '--timezone', $TimeZone)
     # --offline: ccusage's cached price list, so a scheduled task never reaches the network for pricing.
     $ccusageArgs = @('daily', '--json', '--by-agent', '--breakdown')
     $ccusageArgs += if ($Cost) { '--offline' } else { '--no-cost' }
     $ccusageArgs += @('--since', $SinceDate, '--timezone', $TimeZone)
-    $raw = Invoke-Ccusage -Attempts $attempts -CcusageArgs $ccusageArgs -ErrorFile $errorFile
-    if (-not $raw) {
-      $details = if (Test-Path -LiteralPath $errorFile) { Get-Content -LiteralPath $errorFile -Raw } else { '' }
-      throw "ccusage could not be run. $details"
+
+    for ($run = 0; $run -lt $runs; $run++) {
+      # Run k reads the k-th directory of each list; an empty entry is the agent's default.
+      $env:CLAUDE_CONFIG_DIR = $savedClaudeDir
+      $env:CODEX_HOME = $savedCodexHome
+      if ($run -lt $claudeDirList.Count) {
+        $claudeDir = $claudeDirList[$run]
+        # ccusage refuses a Claude config directory without projects\ (an account
+        # not used yet on this machine): an empty stand-in reads as no usage. The
+        # parser still reads the account from the real one.
+        if ($claudeDir -and -not (Test-Path -LiteralPath (Join-Path $claudeDir 'projects')) -and (Split-Path -Leaf $claudeDir) -ne 'projects') {
+          $claudeDir = Join-Path $workDir 'no-claude-usage'
+          New-Item -ItemType Directory -Path (Join-Path $claudeDir 'projects') -Force | Out-Null
+        }
+        $env:CLAUDE_CONFIG_DIR = if ($claudeDir) { $claudeDir } else { $null }
+      }
+      if ($run -lt $codexDirList.Count) {
+        $env:CODEX_HOME = if ($codexDirList[$run]) { $codexDirList[$run] } else { $null }
+      }
+      # Claude Code's usage by clock hour, read before the daily report so the hours
+      # never run ahead of the days. Optional: without it the days are sent whole.
+      if ($run -lt $claudeDirList.Count) {
+        try {
+          $blocksRaw = Invoke-Ccusage -Attempts $attempts -CcusageArgs $blocksArgs
+          if ($blocksRaw) { [IO.File]::WriteAllText((Join-Path $workDir "run-$run-blocks.json"), $blocksRaw) }
+        } catch { Write-Verbose "The hourly split is optional: without it the days stay whole. ($($_.Exception.Message))" }
+      }
+      $raw = Invoke-Ccusage -Attempts $attempts -CcusageArgs $ccusageArgs -ErrorFile $errorFile
+      if (-not $raw) {
+        $details = if (Test-Path -LiteralPath $errorFile) { Get-Content -LiteralPath $errorFile -Raw } else { '' }
+        throw "ccusage could not be run. $details"
+      }
+      [IO.File]::WriteAllText((Join-Path $workDir "run-$run-daily.json"), $raw)
     }
-    $providersJson = $raw | & $node.Source $parserPath parse $FallbackProviders @hourlyArgs 2>> $errorFile
+    $env:CLAUDE_CONFIG_DIR = $savedClaudeDir
+    $env:CODEX_HOME = $savedCodexHome
+
+    # Named arguments: Windows PowerShell 5.1 drops an empty positional one.
+    $reportArgs = @(
+      "--work-dir=$workDir",
+      "--claude-dirs=$($claudeDirList -join ',')",
+      "--codex-dirs=$($codexDirList -join ',')",
+      "--cycle-start=$CycleStart",
+      "--time-zone=$TimeZone",
+      "--fallbacks=$FallbackProviders",
+      "--accounts=$(if ($Accounts) { '1' } else { '0' })",
+      "--state=$StateFile",
+      "--commit=$(if ($Commit) { '1' } else { '0' })",
+      "--cost=$(if ($Cost) { '1' } else { '0' })"
+    )
+    $providersJson = & $node.Source $parserPath report @reportArgs 2>> $errorFile
     if ($LASTEXITCODE -ne 0 -or -not $providersJson) {
       $details = if (Test-Path -LiteralPath $errorFile) { Get-Content -LiteralPath $errorFile -Raw } else { '' }
       throw "The ccusage JSON could not be converted. $details"
     }
     # The splits by model, by day and (opted in) by cost are optional: without them the report still goes out.
-    try {
-      $splitJson = $raw | & $node.Source $parserPath parse-models $FallbackProviders @hourlyArgs 2> $null
-      if ($LASTEXITCODE -eq 0 -and $splitJson) { $script:modelsJson = [string]$splitJson }
-    } catch { Write-Verbose "The split by model is optional: the report goes out without it. ($($_.Exception.Message))" }
-    try {
-      $daysSplitJson = $raw | & $node.Source $parserPath parse-days $FallbackProviders @hourlyArgs 2> $null
-      if ($LASTEXITCODE -eq 0 -and $daysSplitJson) { $script:daysJson = [string]$daysSplitJson }
-    } catch { Write-Verbose "The split by day is optional: the report goes out without it. ($($_.Exception.Message))" }
-    if ($Cost) {
-      try {
-        $costsSplitJson = $raw | & $node.Source $parserPath parse-costs $FallbackProviders @hourlyArgs 2> $null
-        if ($LASTEXITCODE -eq 0 -and $costsSplitJson) { $script:costsJson = [string]$costsSplitJson }
-      } catch { Write-Verbose "The split by cost is optional: the report goes out without it. ($($_.Exception.Message))" }
+    foreach ($split in @(@('models.json', 'modelsJson'), @('days.json', 'daysJson'), @('costs.json', 'costsJson'))) {
+      $file = Join-Path $workDir $split[0]
+      if (Test-Path -LiteralPath $file) { Set-Variable -Scope Script -Name $split[1] -Value ([IO.File]::ReadAllText($file)) }
     }
     return [string]$providersJson
   } finally {
-    Remove-Item -LiteralPath $errorFile, $blocksFile -Force -ErrorAction SilentlyContinue
+    $env:CLAUDE_CONFIG_DIR = $savedClaudeDir
+    $env:CODEX_HOME = $savedCodexHome
+    Remove-Item -LiteralPath $workDir -Recurse -Force -ErrorAction SilentlyContinue
   }
 }
 
@@ -221,6 +280,13 @@ $apiToken = Get-Setting $config 'apiToken' 'USAGERATIO_API_TOKEN'
 $machineId = Get-Setting $config 'machineId' 'USAGERATIO_MACHINE_ID' ([Environment]::MachineName)
 $groupId = Get-Setting $config 'groupId' 'USAGERATIO_GROUP_ID'
 $cost = Get-BoolSetting $config 'cost' 'USAGERATIO_COST'
+$claudeDirs = Get-Setting $config 'claudeDirs' 'USAGERATIO_CLAUDE_DIRS' ([string]$env:CLAUDE_CONFIG_DIR)
+$codexDirs = Get-Setting $config 'codexDirs' 'USAGERATIO_CODEX_DIRS' ([string]$env:CODEX_HOME)
+# Which account was given what so far this cycle (clients/shared/ccusage-providers.cjs
+# buildReport): ccusage's logs do not say which account made them, so a report
+# gives the account logged in now only what is new since the previous one.
+$stateFile = [Environment]::GetEnvironmentVariable('USAGERATIO_STATE_FILE')
+if (-not $stateFile) { $stateFile = Join-Path (Split-Path -Parent $ConfigPath) 'accounts-state.json' }
 $headers = @{ Authorization = "Bearer $apiToken" }
 
 # Windows PowerShell 5.1 on older systems does not offer TLS 1.2 by default.
@@ -287,7 +353,22 @@ if ($Providers) {
     if ($cycleStart -is [DateTime]) {
       $cycleStart = $cycleStart.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", [Globalization.CultureInfo]::InvariantCulture)
     }
-    $providersJson = Read-ProviderUsage -SinceDate $sinceDate -TimeZone $timeZone -FallbackProviders $fallbackProviders -CycleStart ([string]$cycleStart) -Cost $cost
+    # The server takes a provider per logged-in account; an older one lists no such feature.
+    $accounts = @($cycleResponse.features) -contains 'accounts'
+    $usageArgs = @{
+      SinceDate         = $sinceDate
+      TimeZone          = $timeZone
+      FallbackProviders = $fallbackProviders
+      CycleStart        = [string]$cycleStart
+      Cost              = $cost
+      ClaudeDirs        = $claudeDirs
+      CodexDirs         = $codexDirs
+      Accounts          = $accounts
+      StateFile         = $stateFile
+      # A dry run reads the ledger but keeps none of it: the next real report starts where the last one ended.
+      Commit            = -not $DryRun
+    }
+    $providersJson = Read-ProviderUsage @usageArgs
   } catch {
     Write-UsageLog "ERROR: ccusage could not be read: $($_.Exception.Message)"
     exit 3

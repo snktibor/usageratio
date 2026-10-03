@@ -16,6 +16,8 @@
 #     API_TOKEN="<the server's USAGE_API_TOKEN>"
 #     MACHINE_ID="mac-studio"
 #     GROUP_ID="Personal"
+#     CLAUDE_DIRS="$HOME/.claude,$HOME/.claude-work"   optional: one Claude Code config
+#     CODEX_DIRS="$HOME/.codex,$HOME/.codex-work"       directory per account (see below)
 #
 #   The file is plain shell, read after PATH is set up below: the setup package's
 #   install.sh writes it and adds a PATH line when node lives elsewhere (nvm, volta).
@@ -54,6 +56,10 @@ REPORT_MODE="auto"
 [ "$OUTPUT_MODE" = "manual" ] && REPORT_MODE="manual"
 INTERVAL_MINUTES="${USAGERATIO_INTERVAL_MINUTES:-}"
 
+# Environment for the next ccusage run (run_ccusage): which Claude Code and
+# Codex config directory it reads, as `env` arguments. Empty: the inherited one.
+CCUSAGE_ENV=()
+
 # Runs ccusage with the given arguments into the file $1: the global ccusage
 # first, and when that fails (an older version may not know unified reports
 # yet), the current package through npx. USAGERATIO_CCUSAGE picks just one.
@@ -62,29 +68,40 @@ run_ccusage() {
   shift
   case "$CCUSAGE_RUNNER" in
     global)
-      ccusage "$@" >"$output"
+      env ${CCUSAGE_ENV[@]+"${CCUSAGE_ENV[@]}"} ccusage "$@" >"$output"
       return
       ;;
     npx)
-      npx --yes "ccusage@$CCUSAGE_VERSION" "$@" >"$output"
+      env ${CCUSAGE_ENV[@]+"${CCUSAGE_ENV[@]}"} npx --yes "ccusage@$CCUSAGE_VERSION" "$@" >"$output"
       return
       ;;
   esac
-  if command -v ccusage >/dev/null 2>&1 && ccusage "$@" >"$output"; then
+  if command -v ccusage >/dev/null 2>&1 && env ${CCUSAGE_ENV[@]+"${CCUSAGE_ENV[@]}"} ccusage "$@" >"$output"; then
     return 0
   fi
   command -v npx >/dev/null 2>&1 || return 1
-  npx --yes "ccusage@$CCUSAGE_VERSION" "$@" >"$output"
+  env ${CCUSAGE_ENV[@]+"${CCUSAGE_ENV[@]}"} npx --yes "ccusage@$CCUSAGE_VERSION" "$@" >"$output"
 }
 
-# Runs ccusage's unified daily report and converts every model/source to a
-# provider snapshot, plus each provider's split by model in $WORK_DIR/models.json
-# and the snapshot's split by day (Claude Code's also by hour, from ccusage's
-# one-hour blocks) in $WORK_DIR/days.json.
+# Sets CCUSAGE_ENV so ccusage reads config directory $2 for the variable $1
+# (CLAUDE_CONFIG_DIR, CODEX_HOME); an empty $2 means the agent's own default.
+# `env` takes its -u options before any NAME=value, so those go first.
+add_dir_env() {
+  if [ -n "$2" ]; then
+    CCUSAGE_ENV+=("$1=$2")
+  else
+    CCUSAGE_ENV=(-u "$1" ${CCUSAGE_ENV[@]+"${CCUSAGE_ENV[@]}"})
+  fi
+}
+
+# Runs ccusage's unified daily report (once per configured config directory,
+# see CLAUDE_DIRS/CODEX_DIRS) and has the shared parser turn every model/source
+# into a provider snapshot, each logged-in Claude Code and Codex account apart
+# when the server takes accounts; plus each provider's split by model in
+# $WORK_DIR/models.json and the snapshot's split by day (Claude Code's also by
+# hour, from ccusage's one-hour blocks) in $WORK_DIR/days.json.
 # No jq is needed; the shared parser uses Node.js.
 read_provider_tokens() {
-  local output_file="$WORK_DIR/ccusage.json"
-  local blocks_file="$WORK_DIR/blocks.json"
   local error_file="$WORK_DIR/ccusage-error"
   local cycle_file="$WORK_DIR/cycle.json"
   local cycle_code
@@ -92,9 +109,17 @@ read_provider_tokens() {
   local cycle_since
   local cycle_timezone
   local cycle_providers
+  local cycle_accounts
+  local claude_dirs_list
+  local codex_dirs_list
+  local runs
+  local run
+  local dir
+  local commit
+  local -a claude_dirs
+  local -a codex_dirs
   local -a ccusage_args
   local -a blocks_args
-  local -a hourly_args
 
   cycle_code="$(curl --silent --show-error \
     --config "$WORK_DIR/curl.conf" \
@@ -114,6 +139,8 @@ read_provider_tokens() {
   cycle_providers="$(node "$CCUSAGE_PARSER" cycle-providers <"$cycle_file" 2>>"$error_file")" || return 1
   # Only the hours need the exact start: without it the days are sent whole.
   cycle_start="$(node "$CCUSAGE_PARSER" cycle-start <"$cycle_file" 2>/dev/null)" || cycle_start=""
+  # "1": the server takes a provider per logged-in account (an older one answers "0").
+  cycle_accounts="$(node "$CCUSAGE_PARSER" cycle-accounts <"$cycle_file" 2>/dev/null)" || cycle_accounts="0"
   if [ "$COST" = "1" ]; then
     # --offline: ccusage's cached price list, so a cron job never reaches the network for pricing.
     ccusage_args=(daily --json --by-agent --breakdown --offline --since "$cycle_since" --timezone "$cycle_timezone")
@@ -142,22 +169,59 @@ read_provider_tokens() {
       fi
       ;;
   esac
-  # Read before the daily report, so the hours never run ahead of the days.
-  # Optional: a failed read only means the days are sent without hours.
-  run_ccusage "$blocks_file" "${blocks_args[@]}" 2>/dev/null || rm -f "$blocks_file"
-  run_ccusage "$output_file" "${ccusage_args[@]}" 2>>"$error_file" || return 1
+  # One config directory per account (CLAUDE_DIRS, CODEX_DIRS; by default the
+  # CLAUDE_CONFIG_DIR / CODEX_HOME this job runs with, else the agent's own
+  # default), as the parser numbers them: run k reads the k-th of each list.
+  claude_dirs=()
+  while IFS= read -r dir; do claude_dirs+=("$dir"); done < <(node "$CCUSAGE_PARSER" split-dirs "--value=$CLAUDE_DIRS")
+  codex_dirs=()
+  while IFS= read -r dir; do codex_dirs+=("$dir"); done < <(node "$CCUSAGE_PARSER" split-dirs "--value=$CODEX_DIRS")
+  [ "${#claude_dirs[@]}" -gt 0 ] || claude_dirs=("")
+  [ "${#codex_dirs[@]}" -gt 0 ] || codex_dirs=("")
+  claude_dirs_list="$(IFS=,; printf '%s' "${claude_dirs[*]}")"
+  codex_dirs_list="$(IFS=,; printf '%s' "${codex_dirs[*]}")"
+  runs="${#claude_dirs[@]}"
+  [ "${#codex_dirs[@]}" -gt "$runs" ] && runs="${#codex_dirs[@]}"
 
-  hourly_args=("$blocks_file" "$cycle_start" "$cycle_timezone")
-  PROVIDERS_JSON="$(node "$CCUSAGE_PARSER" parse "$cycle_providers" "${hourly_args[@]}" <"$output_file" 2>>"$error_file")" || return 1
-  # The splits by model and by day are optional: without them the report still goes out.
-  node "$CCUSAGE_PARSER" parse-models "$cycle_providers" "${hourly_args[@]}" <"$output_file" >"$WORK_DIR/models.json" 2>/dev/null ||
-    rm -f "$WORK_DIR/models.json"
-  node "$CCUSAGE_PARSER" parse-days "$cycle_providers" "${hourly_args[@]}" <"$output_file" >"$WORK_DIR/days.json" 2>/dev/null ||
-    rm -f "$WORK_DIR/days.json"
-  if [ "$COST" = "1" ]; then
-    node "$CCUSAGE_PARSER" parse-costs "$cycle_providers" "${hourly_args[@]}" <"$output_file" >"$WORK_DIR/costs.json" 2>/dev/null ||
-      rm -f "$WORK_DIR/costs.json"
-  fi
+  run=0
+  while [ "$run" -lt "$runs" ]; do
+    CCUSAGE_ENV=()
+    if [ "$run" -lt "${#claude_dirs[@]}" ]; then
+      dir="${claude_dirs[$run]}"
+      # ccusage refuses a Claude config directory without projects/ (an account
+      # not used yet on this machine): an empty stand-in reads as no usage. The
+      # parser still reads the account from the real one.
+      if [ -n "$dir" ] && [ ! -d "$dir/projects" ] && [ "${dir##*/}" != "projects" ]; then
+        dir="$WORK_DIR/no-claude-usage"
+        mkdir -p "$dir/projects"
+      fi
+      add_dir_env CLAUDE_CONFIG_DIR "$dir"
+    fi
+    [ "$run" -lt "${#codex_dirs[@]}" ] && add_dir_env CODEX_HOME "${codex_dirs[$run]}"
+    # Read before the daily report, so the hours never run ahead of the days.
+    # Optional: a failed read only means the days are sent without hours.
+    if [ "$run" -lt "${#claude_dirs[@]}" ]; then
+      run_ccusage "$WORK_DIR/run-$run-blocks.json" "${blocks_args[@]}" 2>/dev/null || rm -f "$WORK_DIR/run-$run-blocks.json"
+    fi
+    run_ccusage "$WORK_DIR/run-$run-daily.json" "${ccusage_args[@]}" 2>>"$error_file" || return 1
+    run=$((run + 1))
+  done
+  CCUSAGE_ENV=()
+
+  # A dry run reads the ledger but keeps none of it: the next real report starts where the last one ended.
+  commit=1
+  [ "$DRY_RUN" -eq 1 ] && commit=0
+  PROVIDERS_JSON="$(node "$CCUSAGE_PARSER" report \
+    "--work-dir=$WORK_DIR" \
+    "--claude-dirs=$claude_dirs_list" \
+    "--codex-dirs=$codex_dirs_list" \
+    "--cycle-start=$cycle_start" \
+    "--time-zone=$cycle_timezone" \
+    "--fallbacks=$cycle_providers" \
+    "--accounts=$cycle_accounts" \
+    "--state=$STATE_FILE" \
+    "--commit=$commit" \
+    "--cost=$COST" 2>>"$error_file")" || return 1
   [ -n "$PROVIDERS_JSON" ]
 }
 
@@ -169,6 +233,12 @@ API_URL=""
 API_TOKEN=""
 MACHINE_ID=""
 GROUP_ID=""
+# One Claude Code / Codex config directory per account, comma-separated, when
+# accounts are kept apart that way (CLAUDE_CONFIG_DIR / CODEX_HOME each). Empty:
+# the one this job runs with. Logging out of one account and into another in
+# the same directory works too: see the ledger below.
+CLAUDE_DIRS="${CLAUDE_CONFIG_DIR:-}"
+CODEX_DIRS="${CODEX_HOME:-}"
 # "1": estimate cost from ccusage's own (cached, --offline) API price list. Off by
 # default: a subscription plan (Claude Max, ChatGPT Pro...) is not billed this way.
 COST=""
@@ -190,6 +260,13 @@ MACHINE_ID="${USAGERATIO_MACHINE_ID:-$MACHINE_ID}"
 GROUP_ID="${USAGERATIO_GROUP_ID:-$GROUP_ID}"
 LOG_FILE="${USAGERATIO_LOG_FILE:-$LOG_FILE}"
 COST="${USAGERATIO_COST:-$COST}"
+CLAUDE_DIRS="${USAGERATIO_CLAUDE_DIRS:-$CLAUDE_DIRS}"
+CODEX_DIRS="${USAGERATIO_CODEX_DIRS:-$CODEX_DIRS}"
+# Which account was given what so far this cycle (clients/shared/ccusage-providers.cjs
+# buildReport): ccusage's logs do not say which account made them, so a report
+# gives the account logged in now only what is new since the previous one.
+# Set empty, nothing is kept: the one-off report gives the cycle so far to the account logged in now.
+STATE_FILE="${USAGERATIO_STATE_FILE-$(dirname "$CONFIG_FILE")/accounts-state.json}"
 
 if [ -z "$MACHINE_ID" ]; then
   MACHINE_ID="$(scutil --get LocalHostName 2>/dev/null || hostname -s 2>/dev/null || hostname)"

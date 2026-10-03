@@ -221,6 +221,18 @@ describe.skipIf(process.platform === "win32").each(OS_CASES)(
       expect(readFileSync(path.join(home, "crontab.txt"), "utf8").split("\n").filter(Boolean)).toHaveLength(1);
     });
 
+    it("keeps the config directories set per account when reinstalled", async () => {
+      await run(await unpack("auto", "Work"), env({ USAGERATIO_API_TOKEN: TOKEN }));
+      const configFile = path.join(home, ".config/usageratio/config");
+      const dirs = `${home}/.claude,${home}/.claude-work`;
+      writeFileSync(configFile, `${readFileSync(configFile, "utf8")}CLAUDE_DIRS='${dirs}'\n`);
+
+      await run(await unpack("auto", "Work"), env({ USAGERATIO_API_TOKEN: TOKEN }));
+      const config = readFileSync(configFile, "utf8");
+      expect(config).toContain(`CLAUDE_DIRS='${dirs}'`);
+      expect(config).not.toContain("CODEX_DIRS=");
+    });
+
     it("installs nothing when the server rejects the token", async () => {
       const result = await run(await unpack("auto", "Work"), env({ USAGERATIO_API_TOKEN: "wrong-token-wrong-token" }));
 

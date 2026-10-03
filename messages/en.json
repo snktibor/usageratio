@@ -522,6 +522,8 @@
     "token_desc": "The server's <Code>USAGE_API_TOKEN</Code> value, identical on all machines. On a configured machine, find it here: <Code>{mac}</Code> (macOS/Linux) or <Code><BreakablePath></BreakablePath></Code> (Windows). Press Enter to keep it when reinstalling. The <strong>Copy Token</strong> button gives the encrypted copy stored in Settings.",
     "update": "Update",
     "update_desc": "Rerun the installer with a fresh package: the machine ID will be preserved.",
+    "accounts": "Accounts",
+    "accounts_desc": "The reporter also tells the server which Claude Code or Codex account the machine is logged into, as an anonymous code, never an email address; each account then has a budget of its own on the dashboard. Switching by logging out and in works as it is: usage goes to the account logged in when it is reported, so report before you switch. If you keep one config directory per account, list them, comma-separated, as <Code>{setting}</Code> in <Code>{config}</Code>.",
     "log": "Log",
     "uninstall": "Uninstall",
     "uninstall_command": "The uninstall command",

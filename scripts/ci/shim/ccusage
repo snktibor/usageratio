@@ -4,8 +4,13 @@
 # fallback (`Get-Command ccusage`) resolves to this instead. Prints fixture
 # JSON for the `daily` and `blocks` subcommands; USAGERATIO_CI_FIXTURES points
 # at clients/tests/fixtures so this file does not need to know where the
-# repository lives on disk.
+# repository lives on disk. A Claude Code config directory (CLAUDE_CONFIG_DIR)
+# holding a ccusage-daily.json gets that one instead: one account's usage.
 set -eu
+
+if [ "${1:-}" = "daily" ] && [ -n "${CLAUDE_CONFIG_DIR:-}" ] && [ -f "$CLAUDE_CONFIG_DIR/ccusage-daily.json" ]; then
+  exec cat "$CLAUDE_CONFIG_DIR/ccusage-daily.json"
+fi
 
 if [ -z "${USAGERATIO_CI_FIXTURES:-}" ]; then
   echo "ccusage shim: USAGERATIO_CI_FIXTURES is not set" >&2

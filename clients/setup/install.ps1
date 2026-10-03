@@ -122,6 +122,15 @@ if (Test-Path -LiteralPath $configPath) {
 }
 $existingToken = ''
 $existingMachineId = ''
+# One Claude Code / Codex config directory per account (report-usage-core.ps1):
+# set by hand, so a reinstall keeps it unless the package names its own.
+$accountDirs = [ordered]@{}
+foreach ($name in @('claudeDirs', 'codexDirs')) {
+  $value = ''
+  if ($package.PSObject.Properties[$name]) { $value = ([string]$package.$name).Trim() }
+  if (-not $value -and $existing -and $existing.PSObject.Properties[$name]) { $value = ([string]$existing.$name).Trim() }
+  if ($value) { $accountDirs[$name] = $value }
+}
 if ($existing) {
   if ($existing.PSObject.Properties['apiToken']) { $existingToken = ([string]$existing.apiToken).Trim() }
   if ($existing.PSObject.Properties['machineId']) { $existingMachineId = ([string]$existing.machineId).Trim() }
@@ -231,6 +240,7 @@ try {
     machineId = $machineId
     groupId   = $groupId
   }
+  foreach ($name in $accountDirs.Keys) { $settings[$name] = $accountDirs[$name] }
   [IO.File]::WriteAllText($configPath, ($settings | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
 } catch {
   Exit-InstallError "The files could not be installed: $($_.Exception.Message)"

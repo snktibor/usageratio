@@ -522,6 +522,8 @@
     "token_desc": "Der Wert des <Code>USAGE_API_TOKEN</Code> des Servers, auf allen Maschinen identisch. Auf einer eingerichteten Maschine findest du ihn hier: <Code>{mac}</Code> (macOS/Linux) oder <Code><BreakablePath></BreakablePath></Code> (Windows). Bei einer Neuinstallation kann er mit Enter beibehalten werden. Die Schaltfläche <strong>Token kopieren</strong> gibt die in den Einstellungen gespeicherte, verschlüsselte Kopie zurück.",
     "update": "Aktualisierung",
     "update_desc": "Führe den Installer mit einem frischen Paket erneut aus: Die Maschinen-ID bleibt erhalten.",
+    "accounts": "Konten",
+    "accounts_desc": "Der Client meldet auch, bei welchem Claude-Code- oder Codex-Konto die Maschine angemeldet ist: als anonymen Code, nie als E-Mail-Adresse. Im Dashboard hat so jedes Konto ein eigenes Kontingent. Ein Wechsel per Ab- und Anmelden funktioniert von selbst: Die Nutzung geht an das Konto, das beim Bericht angemeldet ist – berichte also vor dem Wechsel. Nutzt du pro Konto ein eigenes Konfigurationsverzeichnis, liste sie durch Kommas getrennt als <Code>{setting}</Code> in <Code>{config}</Code> auf.",
     "log": "Protokoll",
     "uninstall": "Deinstallation",
     "uninstall_command": "Der Deinstallations-Befehl",

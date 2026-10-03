@@ -98,6 +98,8 @@ fi
 API_URL=""
 MACHINE_ID=""
 GROUP_ID=""
+CLAUDE_DIRS=""
+CODEX_DIRS=""
 # shellcheck disable=SC1091
 . "$SOURCE_DIR/config" || fail "$SOURCE_DIR/config could not be read." 2
 
@@ -123,6 +125,10 @@ installed_setting() {
 
 EXISTING_TOKEN="$(installed_setting API_TOKEN)"
 EXISTING_MACHINE_ID="$(installed_setting MACHINE_ID)"
+# One Claude Code / Codex config directory per account (report-usage-core.sh):
+# set by hand, so a reinstall keeps it unless the package names its own.
+CLAUDE_DIRS="${CLAUDE_DIRS:-$(installed_setting CLAUDE_DIRS)}"
+CODEX_DIRS="${CODEX_DIRS:-$(installed_setting CODEX_DIRS)}"
 
 # An empty MACHINE_ID keeps the id this machine already reports under, so a
 # reinstall never splits its history; a first install takes the computer's name.
@@ -249,6 +255,11 @@ install_file "$SOURCE_DIR/ccusage-providers.cjs" "$INSTALL_DIR/shared/ccusage-pr
   printf 'API_TOKEN=%s\n' "$(quote "$TOKEN")"
   printf 'MACHINE_ID=%s\n' "$(quote "$MACHINE_ID")"
   printf 'GROUP_ID=%s\n' "$(quote "$GROUP_ID")"
+  printf '# Optional: one Claude Code / Codex config directory per account, comma-separated, e.g.\n'
+  # shellcheck disable=SC2016 # written as is: the config file expands it when it is read
+  printf '# CLAUDE_DIRS="$HOME/.claude,$HOME/.claude-work"\n'
+  [ -z "$CLAUDE_DIRS" ] || printf 'CLAUDE_DIRS=%s\n' "$(quote "$CLAUDE_DIRS")"
+  [ -z "$CODEX_DIRS" ] || printf 'CODEX_DIRS=%s\n' "$(quote "$CODEX_DIRS")"
   if [ -n "$EXTRA_PATH" ]; then
     printf '# cron starts with a bare PATH; node was found here at install time.\n'
     printf 'PATH=%s:"$PATH"\n' "$(quote "$EXTRA_PATH")"

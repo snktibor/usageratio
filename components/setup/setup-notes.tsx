@@ -36,6 +36,17 @@ export function SetupNotes({ os, mode, notesId }: { os: SetupOs; mode: SetupMode
         <dt className="text-ink-3">{t("update")}</dt>
         <dd className="text-ink-2">{t("update_desc")}</dd>
 
+        <dt className="text-ink-3">{t("accounts")}</dt>
+        <dd className="text-ink-2">
+          {t.rich("accounts_desc", {
+            setting: unix
+              ? 'CLAUDE_DIRS="$HOME/.claude,$HOME/.claude-work"'
+              : '"claudeDirs": "C:/Users/me/.claude,C:/Users/me/.claude-work"',
+            config: INSTALLED_CONFIG[os],
+            Code: (chunks: ReactNode) => <Code>{chunks}</Code>,
+          })}
+        </dd>
+
         <dt className="text-ink-3">{t("log")}</dt>
         <dd className="text-ink-2">
           <Code>

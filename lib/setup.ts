@@ -421,6 +421,8 @@ export function renderOneShot(
       `    USAGERATIO_CCUSAGE = ${powershellQuote(runner)}`,
       ...(settings.cost ? ["    USAGERATIO_COST = '1'"] : []),
       "    USAGERATIO_LOG_FILE = (Join-Path $dir 'usageratio.log')",
+      // A single report keeps no account ledger: the cycle so far goes to the account logged in now.
+      "    USAGERATIO_STATE_FILE = (Join-Path $dir 'accounts-state.json')",
       `    USAGERATIO_API_TOKEN = ${powershellQuote(token)}`,
       "  }",
       "  function Save-Gzip([string]$Name, [string]$Base64) {",
@@ -470,6 +472,7 @@ export function renderOneShot(
     `USAGERATIO_CCUSAGE=${runner} \\`,
     ...(settings.cost ? ["USAGERATIO_COST=1 \\"] : []),
     'USAGERATIO_LOG_FILE="$d/usageratio.log" \\',
+    'USAGERATIO_STATE_FILE="$d/accounts-state.json" \\',
     `USAGERATIO_API_URL=${shellQuote(settings.apiUrl)} \\`,
     `USAGERATIO_GROUP_ID=${shellQuote(settings.groupId)} \\`,
     `USAGERATIO_MACHINE_ID=${shellQuote(settings.machineId)} \\`,

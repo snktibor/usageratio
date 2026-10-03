@@ -9,7 +9,10 @@
  * is already required by npx/ccusage.
  */
 
+const crypto = require("node:crypto");
 const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
 
 const MAX_PROVIDERS = 20;
 // The server's limits for the optional split by model (lib/models.ts).
@@ -93,6 +96,16 @@ function slug(value) {
     .replace(/[^a-z0-9._-]+/g, "-")
     .replace(/^[._-]+|[._-]+$/g, "")
     .slice(0, 64);
+}
+
+const ACCOUNT_ID_PATTERN = /^[a-z0-9][a-z0-9._-]*~[0-9a-f]{12}$/;
+
+/** A provider key of a report: an account id ("claude~3fa94c0b12de") as it is, anything else slugged. */
+function providerKey(value) {
+  const text = String(value ?? "")
+    .trim()
+    .toLowerCase();
+  return ACCOUNT_ID_PATTERN.test(text) && text.length <= 64 ? text : slug(value);
 }
 
 /**
@@ -184,10 +197,21 @@ function addModelCost(modelCosts, provider, modelName, amount) {
   addCost(byModel, model, amount);
 }
 
-function addUsage(usage, value, inheritedSource = "") {
+/**
+ * `provider` as the usage of `agent` is filed: the agent's own provider moves
+ * to the agent's slot when `slots` has one (see AGENT_ACCOUNTS), any other
+ * provider (a DeepSeek model run through Claude Code) stays as it is.
+ */
+function slotted(provider, agent, slots) {
+  const own = AGENT_ACCOUNTS[agent];
+  return own && own.provider === provider && slots && Object.hasOwn(slots, agent) ? slots[agent] : provider;
+}
+
+function addUsage(usage, value, inheritedSource = "", slots = null) {
   const item = asObject(value);
   if (!item) return;
   const source = item.provider ?? item.providerName ?? item.vendor ?? item.agent ?? item.source ?? inheritedSource;
+  const agent = String(item.agent ?? inheritedSource ?? "").toLowerCase();
   const breakdowns = breakdownsOf(item);
 
   if (breakdowns.length > 0) {
@@ -195,7 +219,7 @@ function addUsage(usage, value, inheritedSource = "") {
       const detail = asObject(entry) || {};
       const modelName = detail.modelName ?? detail.model_name ?? detail.model ?? "";
       const model = detail.provider ?? detail.providerName ?? detail.vendor ?? modelName;
-      const provider = providerFrom(model, source);
+      const provider = slotted(providerFrom(model, source), agent, slots);
       const tokens = tokenTotal(detail);
       add(usage.providers, provider, tokens);
       addModel(usage.models, provider, modelName, tokens);
@@ -209,7 +233,7 @@ function addUsage(usage, value, inheritedSource = "") {
   }
 
   const models = Array.isArray(item.modelsUsed) ? item.modelsUsed : Array.isArray(item.models) ? item.models : [];
-  const provider = providerFrom(models[0] ?? source, source);
+  const provider = slotted(providerFrom(models[0] ?? source, source), agent, slots);
   const tokens = tokenTotal(item);
   add(usage.providers, provider, tokens);
   // Without a breakdown, a row's tokens belong to a model only when it used just the one.
@@ -237,7 +261,7 @@ function normalizeProviderMap(input) {
   const providers = new Map();
 
   for (const [rawProvider, rawTokens] of Object.entries(value)) {
-    const provider = slug(rawProvider);
+    const provider = providerKey(rawProvider);
     if (!provider) throw new Error(`invalid provider name: ${JSON.stringify(rawProvider)}`);
     if (providers.has(provider)) throw new Error(`provider is listed twice after normalization: ${provider}`);
     const tokens = tokenNumber(rawTokens);
@@ -261,7 +285,7 @@ function normalizeModelMap(input, providers) {
   const value = asObject(input) || {};
   const entries = [];
   for (const [rawProvider, rawModels] of Object.entries(value)) {
-    const provider = slug(rawProvider);
+    const provider = providerKey(rawProvider);
     if (!provider || !Object.hasOwn(providers, provider)) continue;
     for (const [rawModel, rawTokens] of Object.entries(asObject(rawModels) || {})) {
       const model = slug(rawModel);
@@ -296,7 +320,7 @@ function normalizeProviderCostMap(input, providers) {
   const value = asObject(input) || {};
   const costs = {};
   for (const [rawProvider, rawCost] of Object.entries(value)) {
-    const provider = slug(rawProvider);
+    const provider = providerKey(rawProvider);
     if (!provider || !Object.hasOwn(providers, provider)) continue;
     const cost = costNumber(rawCost);
     if (cost === null) continue;
@@ -314,7 +338,7 @@ function normalizeModelCostMap(input, costs) {
   const value = asObject(input) || {};
   const entries = [];
   for (const [rawProvider, rawModels] of Object.entries(value)) {
-    const provider = slug(rawProvider);
+    const provider = providerKey(rawProvider);
     if (!provider || !Object.hasOwn(costs, provider)) continue;
     for (const [rawModel, rawCost] of Object.entries(asObject(rawModels) || {})) {
       const model = slug(rawModel);
@@ -351,11 +375,11 @@ function newUsage() {
 }
 
 /** One row of a report (a day of a daily report, or a row of an older format) into `usage`. */
-function addRow(usage, item, documentSource) {
+function addRow(usage, item, documentSource, slots = null) {
   if (Array.isArray(item.agents) && item.agents.length > 0) {
-    for (const agent of item.agents) addUsage(usage, agent, item.agent ?? item.source ?? documentSource);
+    for (const agent of item.agents) addUsage(usage, agent, item.agent ?? item.source ?? documentSource, slots);
   } else {
-    addUsage(usage, item, documentSource);
+    addUsage(usage, item, documentSource, slots);
   }
 }
 
@@ -418,7 +442,7 @@ function sumTokens(hours) {
  * UTC by half an hour). Null when the blocks are not whole clock hours, as
  * from a ccusage that ignored --session-length.
  */
-function hourlyBlocks(input, timeZone) {
+function hourlyBlocks(input, timeZone, slots = null) {
   const blocks = asObject(input)?.blocks;
   if (!Array.isArray(blocks)) return null;
   const byDate = new Map();
@@ -434,8 +458,8 @@ function hourlyBlocks(input, timeZone) {
     if (tokens === 0) continue;
 
     const models = Array.isArray(block.models) ? block.models : [];
-    const providers = new Set(models.map((model) => providerFrom(model, "claude")));
-    if (providers.size === 0) providers.add("claude");
+    const providers = new Set(models.map((model) => slotted(providerFrom(model, "claude"), "claude", slots)));
+    if (providers.size === 0) providers.add(slotted("claude", "claude", slots));
     const date = localDate(startMs, timeZone);
     const lastDate = localDate(endMs - 1, timeZone);
     if (providers.size > 1 || date !== lastDate) {
@@ -482,9 +506,9 @@ function trimProvider(usage, provider, amount) {
  * by model is scaled down in proportion (the blocks carry no split of their
  * own). The providers without hours keep the whole day.
  */
-function applyHourly(days, hourly) {
+function applyHourly(days, hourly, slots = null) {
   const hoursByDate = new Map();
-  const blocks = hourly && hourlyBlocks(hourly.blocks, hourly.timeZone);
+  const blocks = hourly && hourlyBlocks(hourly.blocks, hourly.timeZone, slots);
   if (!blocks) return hoursByDate;
   const firstDate = localDate(hourly.cycleStartMs, hourly.timeZone);
   const lastDate = [...days.keys()].sort().at(-1);
@@ -513,8 +537,12 @@ function applyHourly(days, hourly) {
   return hoursByDate;
 }
 
-/** A report's rows gathered by calendar day (and those without one), with `hourly` laid over the days. */
-function collectUsage(input, hourly) {
+/**
+ * A report's rows gathered by calendar day (and those without one), with
+ * `hourly` laid over the days. `slots` (agent → slot key) files an agent's own
+ * provider under its slot instead, for `buildReport` to give to an account.
+ */
+function collectUsage(input, hourly, slots = null) {
   const document = asObject(input) || (Array.isArray(input) ? input : null);
   if (!document) throw new Error("ccusage did not return a JSON object");
   const documentSource = document.agent ?? document.source ?? document.provider ?? "";
@@ -530,9 +558,9 @@ function collectUsage(input, hourly) {
       usage = days.get(date) || newUsage();
       days.set(date, usage);
     }
-    addRow(usage, item, documentSource);
+    addRow(usage, item, documentSource, slots);
   }
-  return { document, documentSource, days, undated, hoursByDate: applyHourly(days, hourly) };
+  return { document, documentSource, days, undated, hoursByDate: applyHourly(days, hourly, slots) };
 }
 
 /** { "YYYY-MM-DD": { providers, models?, hours? } }, days without tokens left out. */
@@ -603,7 +631,11 @@ function parseCcusageProviders(input, fallbackProviders = [], hourly = null) {
  */
 function parseCcusageDays(input, hourly = null) {
   const { days, hoursByDate } = collectUsage(input, hourly);
-  const split = dayMap(days, hoursByDate);
+  return fitDays(dayMap(days, hoursByDate));
+}
+
+/** A split by day cut to the server's limits: see parseCcusageDays. */
+function fitDays(split) {
   if (Object.keys(split).length > MAX_DAYS) return {};
 
   const fits = (value) => Buffer.byteLength(JSON.stringify(value)) <= MAX_DAYS_BYTES;
@@ -697,6 +729,379 @@ function readCostsFile(path, providers) {
   }
 }
 
+// ─── Accounts ──────────────────────────────────────────────────────────────────
+
+/**
+ * The agents whose login can be told apart, with the provider that login pays
+ * for and where the agent keeps it. Only that provider's tokens go to the
+ * account: a DeepSeek model run through Claude Code stays "deepseek", and a
+ * Claude model run through another agent stays "claude" without an account.
+ * The other agents ccusage reads have no login of their own worth splitting
+ * by (an API key, or several providers behind one tool): they stay as they are.
+ */
+const AGENT_ACCOUNTS = {
+  claude: { provider: "claude", read: claudeAccount },
+  codex: { provider: "openai", read: codexAccount },
+};
+
+// The server's account ids (lib/providers.ts): provider, "~", 12 hex digits of this hash.
+const ACCOUNT_SEPARATOR = "~";
+const ACCOUNT_HASH_LENGTH = 12;
+const STATE_VERSION = 1;
+
+function readJsonObject(file) {
+  try {
+    return asObject(JSON.parse(fs.readFileSync(file, "utf8").replace(/^﻿/, "")));
+  } catch {
+    return null;
+  }
+}
+
+/** "~/x" → the home directory's x; trailing separators dropped. */
+function expandHome(dir) {
+  const value = String(dir ?? "").trim();
+  if (value === "") return "";
+  const expanded = value === "~" || /^~[/\\]/.test(value) ? path.join(os.homedir(), value.slice(1)) : value;
+  return expanded.length > 1 ? expanded.replace(/[/\\]+$/, "") : expanded;
+}
+
+/**
+ * Claude Code's login, from the config file it keeps beside its config
+ * directory: `~/.claude.json`, or with CLAUDE_CONFIG_DIR set, `.claude.json`
+ * inside it (a legacy `.config.json` there wins when it exists). Its
+ * `oauthAccount` names the account and the organization the login is in: the
+ * same person's personal plan and their company's Team seat are two accounts,
+ * each with a budget of its own. Null without an OAuth login (an API key).
+ */
+function claudeAccount(dir) {
+  const files = dir
+    ? [path.join(dir, ".config.json"), path.join(dir, ".claude.json")]
+    : [path.join(os.homedir(), ".claude.json")];
+  for (const file of files) {
+    if (!fs.existsSync(file)) continue;
+    const oauth = asObject(readJsonObject(file)?.oauthAccount);
+    const account = typeof oauth?.accountUuid === "string" ? oauth.accountUuid.trim() : "";
+    if (!account) return null;
+    const organization = typeof oauth.organizationUuid === "string" ? oauth.organizationUuid.trim() : "";
+    return `${account}:${organization}`;
+  }
+  return null;
+}
+
+/**
+ * Codex's login: `auth.json` in CODEX_HOME (default `~/.codex`). With a
+ * ChatGPT login its `tokens.account_id` names the ChatGPT account (a Team
+ * workspace is one of its own); with an API key there is none. A login kept
+ * in the system keyring leaves no file: no account either.
+ */
+function codexAccount(dir) {
+  const doc = readJsonObject(path.join(dir || path.join(os.homedir(), ".codex"), "auth.json"));
+  if (!doc) return null;
+  if (typeof doc.auth_mode === "string" && /api.?key/i.test(doc.auth_mode)) return null;
+  const account = asObject(doc.tokens)?.account_id;
+  return typeof account === "string" && account.trim() !== "" ? account.trim() : null;
+}
+
+/**
+ * The account id the server stores: never the raw id, let alone an email
+ * address, only the start of a hash of it, which names the same account the
+ * same way on every machine.
+ */
+function accountHash(provider, rawAccount) {
+  return crypto
+    .createHash("sha256")
+    .update(`usageratio-account-v1|${provider}|${rawAccount}`)
+    .digest("hex")
+    .slice(0, ACCOUNT_HASH_LENGTH);
+}
+
+/** The logged-in account of `agent` in its config directory `dir` ("" for the default), hashed; null without one. */
+function readAccount(agent, dir) {
+  const own = AGENT_ACCOUNTS[agent];
+  if (!own) return null;
+  try {
+    const raw = own.read(dir);
+    return raw ? accountHash(own.provider, raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A configured list of config directories, "a,b"; one empty entry (the agent's default) when none is set. */
+function splitDirs(value) {
+  const dirs = String(value ?? "")
+    .split(",")
+    .map(expandHome)
+    .filter(Boolean);
+  return dirs.length > 0 ? [...new Set(dirs)] : [""];
+}
+
+/** Where one agent's usage from one config directory is gathered until it goes to an account: "claude@1a2b3c4d". */
+function slotKey(agent, dir) {
+  return `${agent}@${dir ? crypto.createHash("sha256").update(dir).digest("hex").slice(0, 8) : "default"}`;
+}
+
+// ── Usage trees: one provider's (or slot's) share of a report, as a plain object ──
+//
+// { "YYYY-MM-DD" (or "" for undated rows): { t: tokens, m: { model: tokens },
+//   c: costUSD, cm: { model: costUSD }, h: { "2026-09-19T11:00:00Z": tokens } } }
+
+function treeOf(collected, key) {
+  const tree = {};
+  const take = (date, usage) => {
+    const node = {
+      t: usage.providers.get(key) || 0,
+      m: Object.fromEntries(usage.models.get(key) || []),
+      c: usage.costs.get(key) || 0,
+      cm: Object.fromEntries(usage.modelCosts.get(key) || []),
+      h: {},
+    };
+    for (const hour of collected.hoursByDate.get(date)?.get(key) || []) node.h[hourKey(hour.startMs)] = hour.tokens;
+    usage.providers.delete(key);
+    usage.models.delete(key);
+    usage.costs.delete(key);
+    usage.modelCosts.delete(key);
+    collected.hoursByDate.get(date)?.delete(key);
+    if (node.t > 0 || node.c > 0 || Object.keys(node.h).length > 0) tree[date] = node;
+  };
+  for (const [date, usage] of collected.days) take(date, usage);
+  take("", collected.undated);
+  return tree;
+}
+
+function sumLeaves(a = {}, b = {}, sign = 1) {
+  const result = { ...a };
+  for (const [key, value] of Object.entries(b)) result[key] = (result[key] || 0) + sign * value;
+  return result;
+}
+
+function clampLeaves(values, round) {
+  return Object.fromEntries(
+    Object.entries(values)
+      .map(([key, value]) => [key, round(Math.max(0, value))])
+      .filter(([, value]) => value > 0),
+  );
+}
+
+const roundTokens = (value) => Math.round(value);
+const roundMicro = (value) => Math.round(value * 1e6) / 1e6;
+
+/** `now` − `before`, leaf by leaf, never below zero: a reading only ever adds what is new since the last one. */
+function treeDelta(now, before) {
+  const delta = {};
+  for (const [date, node] of Object.entries(now)) {
+    const prior = before?.[date] || {};
+    delta[date] = {
+      t: roundTokens(Math.max(0, node.t - (prior.t || 0))),
+      m: clampLeaves(sumLeaves(node.m, prior.m, -1), roundTokens),
+      c: roundMicro(Math.max(0, node.c - (prior.c || 0))),
+      cm: clampLeaves(sumLeaves(node.cm, prior.cm, -1), roundMicro),
+      h: clampLeaves(sumLeaves(node.h, prior.h, -1), roundTokens),
+    };
+  }
+  return delta;
+}
+
+function treeSum(a, b) {
+  const sum = {};
+  for (const date of new Set([...Object.keys(a || {}), ...Object.keys(b || {})])) {
+    const x = a?.[date] || {};
+    const y = b?.[date] || {};
+    sum[date] = {
+      t: (x.t || 0) + (y.t || 0),
+      m: sumLeaves(x.m, y.m),
+      c: roundMicro((x.c || 0) + (y.c || 0)),
+      cm: clampLeaves(sumLeaves(x.cm, y.cm), roundMicro),
+      h: sumLeaves(x.h, y.h),
+    };
+  }
+  return sum;
+}
+
+/** Files `tree` under `key` in `collected`, on top of what is already there (another slot of the same account). */
+function plantTree(collected, key, tree) {
+  for (const [date, node] of Object.entries(tree)) {
+    let usage = collected.undated;
+    if (date !== "") {
+      usage = collected.days.get(date) || newUsage();
+      collected.days.set(date, usage);
+    }
+    if (node.t > 0) add(usage.providers, key, node.t);
+    for (const [model, tokens] of Object.entries(node.m || {}))
+      if (tokens > 0) addModel(usage.models, key, model, tokens);
+    if (node.c > 0) addCost(usage.costs, key, node.c);
+    for (const [model, cost] of Object.entries(node.cm || {}))
+      if (cost > 0) addModelCost(usage.modelCosts, key, model, cost);
+
+    const hours = Object.entries(node.h || {}).map(([hour, tokens]) => ({ startMs: Date.parse(hour), tokens }));
+    if (date === "" || hours.length === 0) continue;
+    const byProvider = collected.hoursByDate.get(date) || new Map();
+    collected.hoursByDate.set(date, byProvider);
+    const merged = new Map((byProvider.get(key) || []).map((hour) => [hour.startMs, hour.tokens]));
+    for (const hour of hours) {
+      if (Number.isFinite(hour.startMs) && hour.tokens > 0)
+        merged.set(hour.startMs, (merged.get(hour.startMs) || 0) + hour.tokens);
+    }
+    const list = [...merged].map(([startMs, tokens]) => ({ startMs, tokens }));
+    // Hours that claim more than their day are not the same reading: the day goes without them.
+    if (sumTokens(list) <= (usage.providers.get(key) || 0)) byProvider.set(key, list);
+    else byProvider.delete(key);
+  }
+}
+
+/** The ledger kept between two reports (see buildReport); a fresh one for another cycle, or when it does not read. */
+function loadLedger(file, cycleStartMs) {
+  const fresh = { v: STATE_VERSION, cycleStartMs, slots: {} };
+  const stored = file ? readJsonObject(file) : null;
+  if (!stored || stored.v !== STATE_VERSION || stored.cycleStartMs !== cycleStartMs || !asObject(stored.slots))
+    return fresh;
+  return stored;
+}
+
+function saveLedger(file, ledger) {
+  const temporary = `${file}.${process.pid}.tmp`;
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(temporary, JSON.stringify(ledger), { mode: 0o600 });
+  fs.renameSync(temporary, file);
+}
+
+/** A unified report keeping only `agents` (all of them when null): an extra config directory's run adds just its own. */
+function onlyAgents(input, agents) {
+  if (agents === null) return input;
+  const document = asObject(input);
+  if (!document) return input;
+  const rows = reportRows(document)
+    .map((row) => {
+      const item = asObject(row);
+      if (!item || !Array.isArray(item.agents)) return null;
+      const kept = item.agents.filter((agent) => agents.has(String(asObject(agent)?.agent ?? "").toLowerCase()));
+      return kept.length > 0 ? { ...item, agents: kept } : null;
+    })
+    .filter(Boolean);
+  return { daily: rows };
+}
+
+/**
+ * The whole report of a machine, from one or more ccusage runs, split by
+ * account where the agents have a login to tell apart.
+ *
+ * `claudeDirs`/`codexDirs` ("a,b", empty for the agent's default) are config
+ * directories, one account logged in to each; the reporter ran ccusage once
+ * for each, with CLAUDE_CONFIG_DIR / CODEX_HOME set to the k-th of them, into
+ * `run-<k>-daily.json` (and Claude Code's hours into `run-<k>-blocks.json`).
+ * Run 0 keeps every agent; any later run only the agents that have a k-th
+ * directory, so nothing is counted twice.
+ *
+ * With `accounts` (the server accepts them), each directory's own provider
+ * goes to the account logged in there, through a ledger kept in `stateFile`
+ * between reports: ccusage reads the logs, which do not say which account
+ * made them, so a report gives the logged-in account only what is new since
+ * the previous report, and every account keeps what it was given before.
+ * Logging out of one account and into another in the same directory thus
+ * moves no earlier usage over. Without a login (an API key), the "" account
+ * collects it: the provider without an account. A new cycle, or a ledger that
+ * cannot be read, starts over: the cycle so far goes to the account logged in now.
+ *
+ * Returns what the payload needs: { providers, models, days, costs, modelCosts }.
+ */
+function buildReport(options) {
+  const claudeDirs = splitDirs(options.claudeDirs);
+  const codexDirs = splitDirs(options.codexDirs);
+  const dirsOf = { claude: claudeDirs, codex: codexDirs };
+  const runs = Math.max(claudeDirs.length, codexDirs.length);
+  const cycleStartMs = Date.parse(options.cycleStart);
+  const all = { days: new Map(), undated: newUsage(), hoursByDate: new Map() };
+  const slots = new Map();
+  let firstDocument = null;
+
+  for (let run = 0; run < runs; run += 1) {
+    const dailyFile = path.join(options.workDir, `run-${run}-daily.json`);
+    const raw = fs.readFileSync(dailyFile, "utf8").replace(/^﻿/, "");
+    let input;
+    try {
+      input = JSON.parse(raw);
+    } catch (error) {
+      throw new Error(
+        `run ${run}: ccusage did not return JSON: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    if (run === 0) firstDocument = input;
+
+    const runSlots = {};
+    for (const [agent, dirs] of Object.entries(dirsOf)) {
+      if (run >= dirs.length) continue;
+      const key = slotKey(agent, dirs[run]);
+      runSlots[agent] = key;
+      slots.set(key, {
+        provider: AGENT_ACCOUNTS[agent].provider,
+        account: options.accounts ? readAccount(agent, dirs[run]) : null,
+      });
+    }
+    const agents = run === 0 ? null : new Set(Object.keys(runSlots));
+    const hourly = readHourly(
+      path.join(options.workDir, `run-${run}-blocks.json`),
+      options.cycleStart,
+      options.timeZone,
+    );
+    const collected = collectUsage(onlyAgents(input, agents), hourly, runSlots);
+    for (const [date, usage] of collected.days) {
+      const target = all.days.get(date) || newUsage();
+      all.days.set(date, target);
+      mergeUsage(target, usage);
+    }
+    mergeUsage(all.undated, collected.undated);
+    for (const [date, byProvider] of collected.hoursByDate) {
+      const target = all.hoursByDate.get(date) || new Map();
+      all.hoursByDate.set(date, target);
+      for (const [provider, hours] of byProvider) target.set(provider, hours);
+    }
+  }
+
+  const ledger = options.accounts ? loadLedger(options.stateFile, cycleStartMs) : null;
+  for (const [key, { provider, account }] of slots) {
+    const now = treeOf(all, key);
+    if (!ledger) {
+      plantTree(all, provider, now);
+      continue;
+    }
+    const entry = asObject(ledger.slots[key]) || {};
+    const given = asObject(entry.accounts) || {};
+    const current = account || "";
+    given[current] = treeSum(given[current], treeDelta(now, asObject(entry.prev) || {}));
+    ledger.slots[key] = { prev: now, accounts: given };
+    for (const [owner, tree] of Object.entries(given)) {
+      plantTree(all, owner ? `${provider}${ACCOUNT_SEPARATOR}${owner}` : provider, tree);
+    }
+  }
+  if (ledger && options.stateFile && options.commit) saveLedger(options.stateFile, ledger);
+
+  const usage = newUsage();
+  for (const part of [...all.days.values(), all.undated]) mergeUsage(usage, part);
+  if (usage.providers.size === 0 && firstDocument) {
+    const document = asObject(firstDocument);
+    const totals = asObject(document?.totals) || asObject(document?.summary);
+    if (totals && tokenTotal(totals) > 0) addUsage(usage, totals, document.agent ?? document.source ?? "unknown");
+  }
+  if (usage.providers.size === 0) {
+    for (const fallback of options.fallbacks) add(usage.providers, providerFrom(fallback), 0);
+  }
+  const providers = normalizeProviderMap(Object.fromEntries(usage.providers));
+  const models = normalizeModelMap(modelObject(usage.models), providers);
+  const costs = normalizeProviderCostMap(Object.fromEntries(usage.costs), providers);
+  const modelCosts = normalizeModelCostMap(modelObject(usage.modelCosts), costs);
+  return { providers, models, days: fitDays(dayMap(all.days, all.hoursByDate)), costs, modelCosts };
+}
+
+/** `--name=value` arguments → { name: value }. */
+function namedArguments(args) {
+  const named = {};
+  for (const arg of args) {
+    const match = /^--([a-z-]+)=(.*)$/s.exec(arg);
+    if (match) named[match[1]] = match[2];
+  }
+  return named;
+}
+
 function cycleField(input, field) {
   const document = asObject(input);
   const cycle = asObject(document?.cycle);
@@ -710,7 +1115,9 @@ function cycleField(input, field) {
 function cycleProviders(input) {
   const document = asObject(input);
   if (!Array.isArray(document?.providers)) throw new Error("server response has no providers array");
-  return document.providers.map(slug).filter(Boolean).join(",");
+  // An account id ("claude~…") stands for its provider here: the fallback zeroes providers, not accounts.
+  const providers = document.providers.map((id) => slug(String(id ?? "").split(ACCOUNT_SEPARATOR)[0]));
+  return [...new Set(providers.filter(Boolean))].join(",");
 }
 
 function readStdin() {
@@ -725,8 +1132,53 @@ function readStdin() {
   });
 }
 
+/**
+ * `report --work-dir=… --claude-dirs=… --codex-dirs=… --cycle-start=… --time-zone=…
+ * --fallbacks=… --accounts=1 --state=… --commit=1 --cost=1`: see buildReport.
+ * Named arguments, since Windows PowerShell 5.1 drops an empty positional one.
+ * Prints the providers; the splits go next to the runs, as models.json,
+ * days.json and (with --cost=1) costs.json, for the `payload` command.
+ */
+function reportCommand(args) {
+  const named = namedArguments(args);
+  if (!named["work-dir"]) throw new Error("report needs --work-dir");
+  const report = buildReport({
+    workDir: named["work-dir"],
+    claudeDirs: named["claude-dirs"] ?? "",
+    codexDirs: named["codex-dirs"] ?? "",
+    cycleStart: named["cycle-start"] ?? "",
+    timeZone: named["time-zone"] ?? "",
+    fallbacks: String(named.fallbacks ?? "")
+      .split(",")
+      .filter(Boolean),
+    accounts: named.accounts === "1",
+    stateFile: named.state || "",
+    commit: named.commit === "1",
+  });
+  const write = (name, value) => fs.writeFileSync(path.join(named["work-dir"], name), JSON.stringify(value));
+  write("models.json", report.models);
+  write("days.json", report.days);
+  if (named.cost === "1") write("costs.json", { costs: report.costs, modelCosts: report.modelCosts });
+  process.stdout.write(JSON.stringify(report.providers));
+}
+
+/** Whether the server's GET /api/usage answer lists `feature` (e.g. "accounts"): "1" or "0". */
+function hasFeature(input, feature) {
+  const features = asObject(input)?.features;
+  return Array.isArray(features) && features.includes(feature) ? "1" : "0";
+}
+
 async function main() {
   const command = process.argv[2] || "parse";
+  if (command === "report") {
+    reportCommand(process.argv.slice(3));
+    return;
+  }
+  if (command === "split-dirs") {
+    // One directory a line, as `report` will number its runs: the reporter runs ccusage once for each.
+    process.stdout.write(`${splitDirs(namedArguments(process.argv.slice(3)).value).join("\n")}\n`);
+    return;
+  }
   const raw = await readStdin();
   let parsed;
   try {
@@ -810,6 +1262,10 @@ async function main() {
     process.stdout.write(cycleField(parsed, "timeZone"));
     return;
   }
+  if (command === "cycle-accounts") {
+    process.stdout.write(hasFeature(parsed, "accounts"));
+    return;
+  }
   if (command === "cycle-providers") {
     process.stdout.write(cycleProviders(parsed));
     return;
@@ -825,6 +1281,11 @@ if (require.main === module) {
 }
 
 module.exports = {
+  AGENT_ACCOUNTS,
+  accountHash,
+  buildReport,
+  claudeAccount,
+  codexAccount,
   MAX_DAYS,
   MAX_MODELS,
   MAX_MODELS_PER_PROVIDER,
@@ -838,5 +1299,8 @@ module.exports = {
   parseCcusageUsage,
   PROVIDERS,
   providerFrom,
+  readAccount,
+  slotKey,
+  splitDirs,
   tokenTotal,
 };
