@@ -97,7 +97,7 @@ Body size caps: `POST /api/usage` 64 KB · `PUT /api/settings` 16 KB · `PUT /ap
 `POST /api/csp-report` 8 KB.
 
 Registry caps (`storeReport`/`parseSettingsUpdate`, refused with `422`/`400` rather than silently
-truncated): 200 machines (`MAX_MACHINES`), 50 groups (`MAX_GROUPS`), 20 providers (`MAX_PROVIDERS`),
+truncated): 200 machines (`MAX_MACHINES`), 50 groups (`MAX_GROUPS`), 40 providers and accounts (`MAX_ACCOUNTS`),
 100 per-machine tokens (`MAX_TOKENS`).
 
 ## `GET`/`POST /api/usage`
@@ -109,6 +109,7 @@ The client-facing ingest endpoint. Auth: **bearer**.
 ```json
 {
   "tokenMode": "snapshot",
+  "features": ["accounts"],
   "providers": ["claude", "deepseek", "openai"],
   "cycle": {
     "start": "2026-09-21T00:00:00.000Z",
@@ -118,6 +119,11 @@ The client-facing ingest endpoint. Auth: **bearer**.
   }
 }
 ```
+
+`features` lists what this server takes beyond the original protocol: `"accounts"` means a provider
+may be reported per logged-in account (`"claude~3fa94c0b12de"`, see [the report schema](#the-report-schema));
+a client sends account ids only to a server that lists it. `providers` lists the known providers
+*without* their accounts (an older client zeroes these when `ccusage` finds nothing).
 
 `200` ok · `401` bad/missing token · `429` rate limited.
 
@@ -194,7 +200,12 @@ time `GET /api/machines` is read.
 | `intervalMinutes` | no | 5–1440. The auto client's own reporting interval, when it differs from the server's default — so a machine on a custom schedule isn't flagged "late" between reports. |
 
 Provider ids are normalized: lower-cased, 1–64 characters of `a-z`, `0-9`, `.`, `-`, `_`; model ids
-the same pattern. See [data-model.md](data-model.md) for how `snapshot`/`delta`/`counter` modes (the
+the same pattern. A provider id may also name **one account** of a provider: the provider, `~`, and
+exactly 12 lowercase hex digits (`"claude~3fa94c0b12de"`), a hash the client makes of the logged-in
+account (see [clients.md](clients.md#accounts)). It is a provider id in every field above (`models`,
+`days`, `costs`, …), and is stored, budgeted and charted on its own. The first report that names an
+account of a provider the same machine already reported without one records a handover (see
+[data-model.md](data-model.md#accounts)). See [data-model.md](data-model.md) for how `snapshot`/`delta`/`counter` modes (the
 `TOKEN_MODE` setting) interpret `providers`' values, and for the day/hour checkpoint mechanism.
 
 ## `GET /api/health`
@@ -232,11 +243,17 @@ required on every save (a document stored before some of them existed is still r
   "subLimits": {
     "claude": [{ "id": "fable", "name": "Fable", "models": ["fable"], "mode": "share", "sharePercent": 40, "limit": 400000 }]
   },
+  "accountNames": { "claude~3fa94c0b12de": "Work" },
   "alerts": { "webhookUrl": null, "thresholds": [50, 80, 100], "perProvider": true, "format": "generic", "locale": "en" },
   "groups": [{ "id": "Work", "color": "#3987e5" }],
   "removedGroups": ["Old"]
 }
 ```
+
+`accountNames` is the one optional field (absent, no account has a name): account id → 1–40
+characters; an empty name takes it off, a key that is not an account id is refused. `limits`,
+`hiddenProviders`, `excludedProviders` and `subLimits` take account ids like any provider id, up to
+40 (`MAX_ACCOUNTS`).
 
 `groups` creates or recolors — groups not listed are left untouched (so one that appeared on its own
 in the meantime, from a client report, isn't wiped out by an unrelated save). `removedGroups` only
@@ -377,7 +394,7 @@ never again. See [clients.md](clients.md#per-machine-tokens-vs-the-master-token)
   defaults to every visible provider). Response: `200`, a file download
   (`Content-Disposition: attachment`).
   - CSV columns: `provider,groupId,machineId,timestamp,tokens,checkpoint,models,costUsd`.
-  - JSON shape: `{ generatedAt, timeZone, cycle: {start, end}, providers: [{id, label, events, history}] }`
+  - JSON shape: `{ generatedAt, timeZone, cycle: {start, end}, providers: [{id, label, events, history}] }` (an account's `label` carries its name: `"Claude · Work"`)
     — `events` are the requested cycle's raw reports, `history` is every archived cycle for that
     provider (not filtered to the requested cycle).
   - `400` bad query · `401` no session · `404` unknown provider · `503` Redis down.

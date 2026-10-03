@@ -14,6 +14,7 @@ vulnerability, supported versions) and links here for the detail.
 - [Per-machine tokens](#per-machine-tokens)
 - [The token vault and key rotation](#the-token-vault-and-key-rotation)
 - [Audit trail privacy](#audit-trail-privacy)
+- [Account privacy](#account-privacy)
 - [Housekeeping](#housekeeping)
 - [Logging](#logging)
 
@@ -242,6 +243,27 @@ itself), User-Agent, and the requesting address:
 - **`AUDIT_RETENTION_DAYS`** (default 365) — entries older than this are pruned by housekeeping;
   the trail itself is also capped at the newest 500 entries (`AUDIT_LIMIT`) regardless of age.
 
+## Account privacy
+
+The clients tell the server which Claude Code or Codex account a machine is logged in to (see
+[clients.md](clients.md#accounts)), and keep that to the minimum the split needs:
+
+- **Read locally, never sent:** Claude Code's `oauthAccount.accountUuid` and `organizationUuid`,
+  and Codex's `tokens.account_id`. The parser parses those files in memory and uses nothing else from
+  them: the email address, names, OAuth and ID tokens next to these ids are neither used, decoded,
+  written anywhere, nor passed on.
+- **Sent:** `sha256("usageratio-account-v1|<provider>|<raw ids>")`, its first 12 hex digits, as part
+  of the provider id (`claude~3fa94c0b12de`). The raw ids are random UUIDs, so the 48 bits that go out
+  cannot be turned back into them, and they name the same account the same way on every machine,
+  which is what lets two machines' usage of one subscription add up.
+- **Stored on the server:** that id, wherever a provider id is stored, and the display name someone
+  types for it on the settings panel (`accountNames` in `usage:settings`, behind the PIN like
+  everything else there).
+- **Stored on the machine:** `accounts-state.json` next to the client's config (created with mode 600
+  on macOS/Linux, in the user's own profile on Windows): per config directory, the same hashed
+  account ids and token counts by day, hour and model. Nothing in it is a secret, but it is kept as
+  private as the config file.
+
 ## Housekeeping
 
 `GET /api/cron/housekeeping` (Vercel Cron calls it daily, `vercel.json`'s `0 3 * * *`) and the
@@ -253,6 +275,7 @@ manual `POST /api/housekeeping` (settings panel, sudo-gated unless `?dryRun=1`) 
   the settings document, once old enough to be dead rather than new;
 - `usage:groups` entries with zero events across every provider, once old enough;
 - `usage:official` entries from a cycle that has since rolled over, or that fail to parse;
+- `usage:handovers` entries older than `RETENTION_DAYS`, once the readings they supersede are gone;
 - `usage:tokens` entries revoked more than 90 days ago (`REVOKED_RETENTION_DAYS`);
 - `usage:api-token:audit` entries older than `AUDIT_RETENTION_DAYS`.
 

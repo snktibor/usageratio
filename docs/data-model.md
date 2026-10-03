@@ -6,6 +6,7 @@ on it. All data goes through Upstash's REST API (`lib/redis.ts`); `USAGE_STORE=m
 local development and tests.
 
 - [Redis keys](#redis-keys)
+- [Accounts](#accounts)
 - [Snapshot semantics and checkpoints](#snapshot-semantics-and-checkpoints)
 - [The settings document](#the-settings-document)
 - [Backward compatibility](#backward-compatibility)
@@ -16,11 +17,12 @@ local development and tests.
 
 | Key | Type | Shape | Retention | Written by |
 | --- | --- | --- | --- | --- |
-| `usage:settings` | STRING | JSON: `{v, period, useTokenLimits, limits, reset, showRemaining, hiddenProviders, excludedProviders, subLimits, alerts, updatedAt}` — see [the settings document](#the-settings-document) | Forever (one document) | `PUT /api/settings` (`lib/usage-store.ts` `saveSettings`) |
+| `usage:settings` | STRING | JSON: `{v, period, useTokenLimits, limits, reset, showRemaining, hiddenProviders, excludedProviders, subLimits, accountNames, alerts, updatedAt}` — see [the settings document](#the-settings-document) | Forever (one document) | `PUT /api/settings` (`lib/usage-store.ts` `saveSettings`) |
 | `usage:providers` | HASH | `providerId → firstSeenMs` | Pruned by housekeeping once dead (no events, no live machine, unreferenced by settings, older than the retention window) | First report of a new provider (`HSETNX`); `npm run seed` |
 | `usage:events:{providerId}:{groupId}` | ZSET | score = report time (epoch ms); member = JSON `{"m": machineId, "t": tokens, "ts": ms, "b"?: {modelId: tokens}, "$"?: costUsd, "$b"?: {modelId: costUsd}, "c"?: 1}` — `"c":1` marks a day/hour checkpoint, not a real report | Self-pruning: every write also trims members older than `RETENTION_DAYS` (70) and re-sets the key's own TTL to `(RETENTION_DAYS + 1)` days | `POST /api/usage` (`storeReport`) |
 | `usage:groups` | HASH | `groupId → JSON {"color": "#rrggbb", "ts": firstSeenMs}` (a bare number in entries older than group colors) | Pruned by housekeeping once a group has zero events across every provider and is old enough | `POST /api/usage` (auto-register, `HSETNX`), `PUT /api/settings` (create/recolor) |
 | `usage:machines` | HASH | `providerId:machineId → JSON {"g": groupId, "ts": ms, "t": tokens, "md"?: "manual", "iv"?: intervalMinutes}` (`md`/`iv` omitted for the common case: mode `"auto"` with no custom interval) | Pruned by housekeeping once silent longer than `RETENTION_DAYS` (70); the settings panel's "remove silent machines" button prunes those silent longer than `INACTIVE_MACHINE_DAYS` (35) | `POST /api/usage` |
+| `usage:handovers` | HASH | `providerId:machineId → JSON {"at": ms, "from": ms}` — the machine's first report of an account of that provider, and the start of that report's cycle; only ever a `providerId` without an account (see [Accounts](#accounts)) | Pruned by housekeeping once `at` is older than `RETENTION_DAYS` (the readings it supersedes are gone by then) | `POST /api/usage` (`storeReport`, `HSETNX`) |
 | `usage:official` | HASH | `providerId`, or `providerId:subLimitId`, → JSON `{"raw": "45.5", "enteredAt": ms, "cycleStartMs": ms}` | Pruned by housekeeping once its `cycleStartMs` is no longer the current cycle | `PUT /api/official-usage` |
 | `usage:api-token` | STRING | JSON `{"v":1, "kid"?, "iv", "ct", "tag", "updatedAt"}` — AES-256-GCM, see [security.md](security.md) | Forever (one document, until overwritten) | `PUT /api/api-token` |
 | `usage:api-token:audit` | LIST | Newest first, JSON per entry: `{"at","a","ua","ch","pf","s", "ip"|"iph"+"ipp"}` | Capped at 500 entries (`LTRIM` on write); older-than-`AUDIT_RETENTION_DAYS` entries pruned by housekeeping | `PUT`/`POST /api/api-token(/reveal)` |
@@ -42,6 +44,38 @@ report at minute 0 of the hour; a first report from an unseen group/provider/mac
 it without a read-modify-write race against a concurrent report or a settings-panel save. `HSETNX`
 inside the report's own transaction gives that — it registers only if absent, and never touches an
 already-defined entry.
+
+## Accounts
+
+A `providerId` everywhere on this page is a provider (`claude`) **or one account of it**
+(`claude~3fa94c0b12de`: the provider, `~`, and 12 lowercase hex digits the client hashes from the
+logged-in account; `lib/providers.ts`, and [clients.md](clients.md#accounts) for where they come from).
+An account is stored exactly like a provider — its own events keys, machine rows, `limits`,
+`subLimits`, `usage:official` fields, alert guards, and history — because the provider id already was
+the unit a budget belongs to. Nothing was migrated: data without an account reads as it always did,
+and a report without accounts is stored as it always was.
+
+- **Caps:** one report holds at most `MAX_PROVIDERS` (20) ids; the registry and the settings document
+  at most `MAX_ACCOUNTS` (40), accounts included.
+- **Names:** `accountNames` in the settings document (account id → a name of 1–40 characters); an
+  account without one shows the first six digits of its hash. The provider id itself, listed next to
+  its accounts, is labelled "Claude · no account".
+- **Starting budget:** an account the panel has never saved (no `limits` entry of its own) reads its
+  provider's limit, and its sub-limits when it has none of its own (`lib/settings.ts`
+  `inheritFromProvider`). The next save stores its own values, from then on they win — even an empty
+  sub-limit list. Exclusions and hiding are not inherited: a new account counts everywhere, like any
+  new provider.
+- **Handover:** a machine that reported Claude without an account and then reports one of Claude's
+  accounts brings the whole cycle so far along (the client's ledger starts empty). So the first such
+  report records `usage:handovers` `claude:<machine>` = `{at, from: <cycle start>}`, and every reader
+  (`loadEvents`: dashboard, archive, alerts, export) drops that machine's `claude` readings in
+  `[from, at)`; the dashboard also stops listing its old `claude` row as a silent machine. Earlier
+  cycles keep those readings — they cannot be split by account after the fact — and whatever the
+  machine still reports without an account afterwards (another agent's Claude models, an API key)
+  counts as before. A rename or delete of the machine moves or removes its handover.
+- **Old clients:** `GET /api/usage` lists `"accounts"` in `features`, and only the known providers
+  *without* their accounts in `providers`, so an older client, which zeroes those when ccusage finds
+  nothing, is never handed an id it would mangle into a provider of its own.
 
 ## Snapshot semantics and checkpoints
 
@@ -88,7 +122,7 @@ deploy-time default (`lib/config.ts`) rather than failing the whole read:
   zone, so it uses the deploy-time one (`RESET_TIMEZONE` env, else UTC).
 - **v3** (current, `{v: 3, ...}`): adds `reset.timeZone` (an IANA name, validated with
   `Intl.DateTimeFormat`) and `alerts`. A document without `alerts` reads as `alerts.webhookUrl: null`
-  (off).
+  (off); one without `accountNames` (added later, still v3) names no account.
 
 `PUT /api/settings`, in contrast to the lenient reader above, requires **every** field on every save —
 nothing is defaulted on write, so a client that only wants to change one field must first `GET`, edit,

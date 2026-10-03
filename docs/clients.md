@@ -4,6 +4,7 @@ How the reporting clients work, the three ways to install one, and how to update
 troubleshoot them.
 
 - [How a client works](#how-a-client-works)
+- [Accounts](#accounts)
 - [Installing from the Setup page](#installing-from-the-setup-page)
 - [OS matrix](#os-matrix)
 - [The opt-in cost estimate](#the-opt-in-cost-estimate)
@@ -22,8 +23,9 @@ Every client — automatic or manual, macOS/Linux or Windows — runs the same c
 `clients/manual/report-usage.*`):
 
 1. **Cycle lookup:** `GET /api/usage` with the configured Bearer token returns the server's current
-   cycle (`sinceDate`, `timeZone`) and its known provider list. See [api.md](api.md) for the exact
-   response shape.
+   cycle (`sinceDate`, `timeZone`), its known provider list, and `features` (`"accounts"` when it
+   takes a provider per logged-in account, see [Accounts](#accounts)). See [api.md](api.md) for the
+   exact response shape.
 2. **Reading usage:** it runs `ccusage daily --json --by-agent --breakdown --since <sinceDate>
    --timezone <tz>` (plus `--no-cost`, or `--offline` when the cost estimate is on — see below),
    filtered to the days since the cycle started, and for Claude Code specifically also `ccusage blocks
@@ -32,13 +34,14 @@ Every client — automatic or manual, macOS/Linux or Windows — runs the same c
    ccusage@<version>` — the version is pinned (`20.0.24` at the time of writing) in
    `clients/shared/report-usage-core.sh`, `report-usage-core.ps1`, and `lib/setup.ts` together (a test
    checks the three stay in sync); `USAGERATIO_CCUSAGE_VERSION` overrides it (`latest` is an explicit
-   opt-in), and `USAGERATIO_CCUSAGE=global|npx` forces one path over the other.
+   opt-in), and `USAGERATIO_CCUSAGE=global|npx` forces one path over the other. With one config
+   directory per account configured, these run once per directory (see [Accounts](#accounts)).
 3. **Building the payload:** the parser (`clients/shared/ccusage-providers.cjs`) turns `ccusage`'s
    output into `providers` (running total per provider for the cycle, in `snapshot` mode — the
    server's default, see [data-model.md](data-model.md)), a per-model breakdown (`models`), a
    per-day breakdown (`days`, with an hourly breakdown for Claude Code where available), and, if the
    cost estimate is on, `costs`/`modelCosts`. The full field-by-field schema and its limits are in
-   [api.md](api.md).
+   [api.md](api.md). Its `report` command does all of it in one go, for both shells.
 4. **Sending it:** `POST /api/usage` with the same Bearer token. `201` means it was stored; `200` with
    `"duplicate": true` means the exact same report already existed (harmless, no double-counting); a
    non-2xx response is logged and the client exits non-zero (see [Exit codes](#flags-and-exit-codes)).
@@ -46,6 +49,62 @@ Every client — automatic or manual, macOS/Linux or Windows — runs the same c
 The provider id comes from matching `ccusage`'s model/vendor text against the `PROVIDERS` list in
 `clients/shared/ccusage-providers.cjs` (`claude`, `deepseek`, `gemini`, `kimi`, `meta`, `mistral`,
 `openai`, `qwen`, `xai`) — order matters, the first pattern that matches wins. [CONTRIBUTING.md](../CONTRIBUTING.md#adding-a-provider) explains how to add a new one.
+
+## Accounts
+
+When the server lists `"accounts"` in `features`, the client also tells it which account each agent
+is logged in to, so a work and a personal subscription are counted, budgeted, and charted apart.
+
+| Agent | Where the login is read | Its account | Without one |
+| --- | --- | --- | --- |
+| Claude Code | `oauthAccount.accountUuid` + `organizationUuid` in `~/.claude.json`, or in `<dir>/.claude.json` (a legacy `<dir>/.config.json` wins) when `CLAUDE_CONFIG_DIR` is set | the account *in an organization*: a personal plan and a Team seat of the same person are two accounts | an API key: no `oauthAccount` |
+| Codex | `tokens.account_id` in `$CODEX_HOME/auth.json` (default `~/.codex`) | the ChatGPT account/workspace | `auth_mode: "apikey"`, or a login kept in the system keyring (no file) |
+
+Every other agent `ccusage` reads (OpenCode, Amp, Copilot, Gemini CLI, …) is reported as before,
+without an account. Only the agent's **own** provider goes to its account: a DeepSeek model run
+through Claude Code stays `deepseek`, and Claude models run through another agent stay `claude`
+without an account (they are not on the Claude Code login either).
+
+**What leaves the machine:** `<provider>~<12 hex digits>`, e.g. `claude~3fa94c0b12de`: the start of a
+SHA-256 of a fixed prefix, the provider, and the raw ids. Never the raw ids, the email address, or a
+token. The dashboard shows an account under the name given to it in **Settings → Providers**, or the
+first six digits until then.
+
+**Separate config directories (exact).** List one config directory per account, comma-separated, as
+`CLAUDE_DIRS` / `CODEX_DIRS` in the config file (`claudeDirs` / `codexDirs` in `config.json` on
+Windows; `USAGERATIO_CLAUDE_DIRS` / `USAGERATIO_CODEX_DIRS` override them). The default is the
+`CLAUDE_CONFIG_DIR` / `CODEX_HOME` the job runs with, else the agent's own default. `ccusage` then runs
+once per directory with `CLAUDE_CONFIG_DIR` / `CODEX_HOME` pointing at it (it reads one directory's
+logs each time); run *k* reads the *k*-th directory of each list, and only the first run counts the
+other agents, so nothing is counted twice. A directory without `projects/` yet (an account not used on
+this machine), which `ccusage` refuses, reads as no usage instead of failing the report.
+
+**One directory, logging out and in (a ledger).** The logs do not say which account wrote them, and a
+report is a cycle-to-date snapshot, so naively the new account would take over everything the old one
+used. Instead the parser keeps a ledger, `accounts-state.json` next to the config file (macOS/Linux
+`~/.config/usageratio/`, Windows `%USERPROFILE%\.usageratio\`; `USAGERATIO_STATE_FILE` overrides it),
+per config directory: what that directory's usage was at the previous report, and what each account
+has been given so far this cycle. A report gives the account logged in **now** only what is new since
+the previous report — by day and model, and for Claude Code by hour — and every account keeps sending
+what it was given. Its limits:
+
+- usage between the last report and the switch goes to the new account: at most one interval for the
+  automatic client (an hour by default), but everything since the last run for the manual one — **run a
+  report before switching**;
+- the hourly (Claude) and daily (Codex) split only decides *where on the chart* that difference lands;
+  how exact the attribution is depends on the reporting interval;
+- the ledger starts over in a new cycle, and when it is lost (a reinstall into a new place, a deleted
+  file, the reset time changed mid-cycle): the cycle so far then goes to the account logged in, while
+  the server still holds what the other account reported, so that cycle counts some usage twice until
+  it ends;
+- a log written late into an earlier hour goes to whoever is logged in when it is read;
+- a `--dry-run` reads the ledger but keeps nothing; the one-shot command keeps its ledger in its own
+  temporary folder, so it gives the cycle so far to the account logged in.
+
+**Moving over from an older client.** The first report that names an account of a provider the machine
+used to report without one hands that provider over: on the server, the machine's readings without an
+account in that cycle up to that moment no longer count (they are in the account now); earlier cycles
+keep them. See [data-model.md](data-model.md#accounts).
 
 ## Installing from the Setup page
 
@@ -219,7 +278,9 @@ required file is missing, or `config.json` doesn't parse).
 
 See the [OS matrix](#os-matrix) table above for the paths. The config file's keys are always
 `API_URL`, `API_TOKEN`, `MACHINE_ID`, `GROUP_ID`, and optionally `COST` (shell) / `cost` (Windows
-`config.json`); the macOS/Linux installer also adds a `PATH=` line when Node isn't found in one of the
+`config.json`) and `CLAUDE_DIRS`/`CODEX_DIRS` (`claudeDirs`/`codexDirs`, see [Accounts](#accounts));
+a reinstall keeps the directory lists. The account ledger, `accounts-state.json`, sits next to the
+config file. The macOS/Linux installer also adds a `PATH=` line when Node isn't found in one of the
 usual locations (nvm, Volta, Homebrew), so the cron job can find it too. `USAGERATIO_LOG_FILE`
 overrides the log path on any OS. Logs self-trim to the last 500 lines once they pass 1000, so they
 don't grow unbounded on a machine that's never rebooted.
