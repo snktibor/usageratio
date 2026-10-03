@@ -11,7 +11,7 @@ import { loadEvents, loadIndexes } from "@/lib/usage-store";
 
 /**
  * Prunes the index hashes (`usage:machines`, `usage:providers`, `usage:groups`,
- * `usage:official`) of entries nothing still points to, `usage:tokens` of
+ * `usage:official`, `usage:handovers`) of entries nothing still points to, `usage:tokens` of
  * tokens revoked long enough ago (lib/tokens.ts), and the audit trail of
  * entries older than its retention window. It never touches the raw event
  * ZSETs (`usage:events:{provider}:{group}`), which already self-prune on
@@ -41,6 +41,8 @@ export interface HousekeepingReport {
   providers: HousekeepingStepReport;
   groups: HousekeepingStepReport;
   officialUsage: HousekeepingStepReport;
+  /** Handovers to the accounts (lib/handover.ts) older than the retention: no reading they supersede is left. */
+  handovers: HousekeepingStepReport;
   tokens: HousekeepingStepReport;
   audit: { removed: number };
   /** Providers whose just-ended cycle this run archived (with `dryRun`: would archive). */
@@ -106,6 +108,7 @@ export async function runHousekeeping(now: Date, { dryRun }: { dryRun: boolean }
     ...Object.keys(settings.limits),
     ...settings.hiddenProviders,
     ...Object.keys(settings.subLimits),
+    ...Object.keys(settings.accountNames),
   ]);
 
   // Step 2: providers with no events anywhere, no (surviving) machine, unreferenced, and old enough to be dead rather than new.
@@ -145,6 +148,11 @@ export async function runHousekeeping(now: Date, { dryRun }: { dryRun: boolean }
     })
     .map(([field]) => field);
 
+  // Step 5b: handovers whose superseded readings have all aged out of the event sets.
+  const staleHandoverFields = [...indexes.handovers]
+    .filter(([, handover]) => handover.atMs < cutoffMs)
+    .map(([field]) => field);
+
   // Step 6: audit entries past their retention window. The list is newest first, so the first
   // (from the head) that is too old marks where the still-current entries end.
   const auditRaw = await redis.lrange<string>(KEYS.apiTokenAudit, 0, -1);
@@ -168,6 +176,7 @@ export async function runHousekeeping(now: Date, { dryRun }: { dryRun: boolean }
       await redis.hdel(KEYS.providers, ...staleProviders.map((provider) => provider.providerId));
     if (staleGroups.length > 0) await redis.hdel(KEYS.groups, ...staleGroups.map((group) => group.groupId));
     if (staleOfficialFields.length > 0) await redis.hdel(KEYS.officialUsage, ...staleOfficialFields);
+    if (staleHandoverFields.length > 0) await redis.hdel(KEYS.handovers, ...staleHandoverFields);
     if (auditRemoved > 0) {
       if (auditKeep === 0) await redis.del(KEYS.apiTokenAudit);
       else await redis.ltrim(KEYS.apiTokenAudit, 0, auditKeep - 1);
@@ -179,6 +188,7 @@ export async function runHousekeeping(now: Date, { dryRun }: { dryRun: boolean }
     providers: { removed: staleProviders.length, ids: staleProviders.map((provider) => provider.providerId) },
     groups: { removed: staleGroups.length, ids: staleGroups.map((group) => group.groupId) },
     officialUsage: { removed: staleOfficialFields.length, ids: staleOfficialFields },
+    handovers: { removed: staleHandoverFields.length, ids: staleHandoverFields },
     tokens: tokensPruned,
     audit: { removed: auditRemoved },
     history: { archived: archived.length, ids: archived },
@@ -190,6 +200,7 @@ export async function runHousekeeping(now: Date, { dryRun }: { dryRun: boolean }
     providers: report.providers,
     groups: report.groups,
     official_usage: report.officialUsage,
+    handovers: report.handovers,
     tokens: report.tokens,
   })) {
     if (removed > 0) log.info(`housekeeping.${step}_pruned`, { removed, ids, dryRun });
@@ -203,6 +214,7 @@ export async function runHousekeeping(now: Date, { dryRun }: { dryRun: boolean }
     providers: report.providers.removed,
     groups: report.groups.removed,
     officialUsage: report.officialUsage.removed,
+    handovers: report.handovers.removed,
     tokens: report.tokens.removed,
     audit: report.audit.removed,
     archived: report.history.archived,

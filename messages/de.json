@@ -10,7 +10,8 @@
     "copy_aria_label": "{label} kopieren",
     "copied_aria": "{label} in der Zwischenablage.",
     "selected_aria": "{label} ausgewählt.",
-    "preview_aria": "Vorschau von {label}"
+    "preview_aria": "Vorschau von {label}",
+    "no_account": "ohne Konto"
   },
   "HomePage": {
     "dashboard_updated_prefix": "Aktualisiert ",
@@ -124,6 +125,7 @@
     "group_already_exists": "Es gibt bereits eine Gruppe namens „{id}“.",
     "max_groups_reached": "Es können maximal {maxGroups} Gruppen hinzugefügt werden.",
     "invalid_provider_limit": "Das Kontingent für {label} muss eine positive ganze Zahl sein, z. B. 500 000.",
+    "invalid_account_name": "Der Name von {label} darf höchstens {maxLength} Zeichen lang sein.",
     "invalid_group_color": "Die Farbe der Gruppe „{id}“ ist kein gültiger HEX-Code (zum Beispiel #3987e5).",
     "models_hint_multiple": "Teil der Modell-ID, bei mehreren durch Komma getrennt.",
     "models_hint_example": "Teil der Modell-ID, zum Beispiel: {known}.",
@@ -152,6 +154,10 @@
     "providers_visible_aria": "Im Dashboard sichtbare Anbieter",
     "providers_last_visible": "Mindestens ein Anbieter muss sichtbar sein",
     "providers_hidden_explanation": "Ein ausgeschalteter Anbieter verschwindet aus dem Dashboard und der KI-Konto-Auswahl. Die Berichte der Maschinen werden vom Server weiterhin gespeichert: Wird er wieder eingeschaltet, kehrt er mit dem Verlauf zurück.",
+    "account_names_heading": "Konten",
+    "account_names_explanation": "Ein neuerer Client meldet auch, bei welchem Claude-Code- oder Codex-Konto seine Maschine angemeldet ist: als anonymen Code, nie als E-Mail-Adresse. Jedes Konto hat dann ein eigenes Kontingent und eigene Unterkontingente; bis sie hier gespeichert sind, übernimmt es die seines Anbieters. Benenne die Konten, etwa Arbeit oder Privat; bis dahin zeigen sie den Anfang ihres Codes.",
+    "account_name_aria": "Name des Kontos {code}",
+    "account_name_placeholder": "z. B. Arbeit",
     "danger_heading": "Gefahrenzone",
     "provider_delete_heading": "Anbieter löschen",
     "provider_delete_explanation": "Entfernt einen Anbieter, etwa Claude oder OpenAI, mit allen gespeicherten Berichten und Einstellungen. Löschen lässt sich nur ein Anbieter, der oben unter Anbieter ausgeschaltet ist.",

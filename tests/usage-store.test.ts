@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { MAX_MACHINES } from "@/lib/config";
-import { MAX_PROVIDERS } from "@/lib/providers";
+import { MAX_ACCOUNTS } from "@/lib/providers";
 import { getMemoryStoreForTests, getRedis } from "@/lib/redis";
 import { KEYS } from "@/lib/redis-keys";
 import { MAX_GROUPS } from "@/lib/settings";
@@ -321,14 +321,14 @@ describe("storeReport — registry caps", () => {
     expect(refused).toEqual({ ok: false, refused: "too_many_groups", limit: MAX_GROUPS });
   });
 
-  it("refuses a brand new provider once MAX_PROVIDERS is reached, but keeps taking reports for an existing one", async () => {
-    for (let i = 0; i < MAX_PROVIDERS; i++) {
+  it("refuses a brand new provider once MAX_ACCOUNTS is reached, but keeps taking reports for an existing one", async () => {
+    for (let i = 0; i < MAX_ACCOUNTS; i++) {
       await storeOk(report({ providers: { [`provider${i}`]: 10 } }), NOW, 70, null);
     }
     expect((await storeReport(report({ providers: { provider0: 20 } }), NOW, 70, null)).ok).toBe(true);
 
     const refused = await storeReport(report({ providers: { brandnew: 10 } }), NOW, 70, null);
-    expect(refused).toEqual({ ok: false, refused: "too_many_providers", limit: MAX_PROVIDERS });
+    expect(refused).toEqual({ ok: false, refused: "too_many_providers", limit: MAX_ACCOUNTS });
   });
 
   it("refuses a brand new machine once MAX_MACHINES is reached, but keeps taking reports for an existing one", async () => {
@@ -342,11 +342,85 @@ describe("storeReport — registry caps", () => {
   });
 
   it("a heartbeat only ever checks the group cap: it never touches providers or machines", async () => {
-    for (let i = 0; i < MAX_PROVIDERS; i++) {
+    for (let i = 0; i < MAX_ACCOUNTS; i++) {
       await storeOk(report({ providers: { [`provider${i}`]: 10 } }), NOW, 70, null);
     }
     // Providers (and their "provider:mac" machines) are already at their cap; a heartbeat still goes through.
     const heartbeat = await storeReport(report({ providers: {}, machineId: "another" }), NOW, 70, null);
     expect(heartbeat).toEqual({ ok: true, duplicate: false, newGroup: false, newProviders: [], heartbeat: true });
+  });
+});
+
+describe("accounts and the handover from a provider without one", () => {
+  useRedis();
+  const WORK = "claude~3fa94c0b12de";
+  const HOME = "claude~0123456789ab";
+  // The cycle the reports below fall in starts on 2026-09-21; the one before, on 2026-09-14.
+  const CYCLE = { timeZone: "UTC", startMs: Date.parse("2026-09-21T00:00:00Z") };
+
+  it("stores an account like any provider: its own events and machine row", async () => {
+    await storeOk(report({ providers: { [WORK]: 500, deepseek: 7 } }), NOW, 70, CYCLE);
+    const { eventsByProvider } = await loadEvents([WORK, "deepseek"], GROUPS, 0);
+    expect(eventsByProvider[WORK]?.map((event) => event.tokens)).toEqual([500]);
+    const indexes = await loadIndexes();
+    expect(indexes.machines.map((m) => m.providerId).sort()).toEqual([WORK, "deepseek"].sort());
+    // No row without an account to hand over from: nothing recorded.
+    expect(indexes.handovers.size).toBe(0);
+  });
+
+  it("drops the machine's earlier readings of the cycle without an account, and nothing else", async () => {
+    // Before: an older client, reporting Claude without an account, in the previous cycle and in this one.
+    await storeOk(report({ providers: { claude: 100 }, timestamp: "2026-09-15T10:00:00Z" }), NOW, 70, CYCLE);
+    await storeOk(report({ providers: { claude: 300 }, timestamp: "2026-09-21T10:00:00Z" }), NOW, 70, CYCLE);
+    // Another machine stays on the old client.
+    await storeOk(
+      report({ machineId: "pc", providers: { claude: 40 }, timestamp: "2026-09-21T11:00:00Z" }),
+      NOW,
+      70,
+      CYCLE,
+    );
+    // The new client: the whole cycle so far to the logged-in account, and another agent's Claude usage without one.
+    await storeOk(report({ providers: { [WORK]: 320, claude: 5 }, timestamp: "2026-09-22T10:00:00Z" }), NOW, 70, CYCLE);
+    // A later report from yet another account must not move the handover.
+    await storeOk(
+      report({ providers: { [WORK]: 320, [HOME]: 9, claude: 6 }, timestamp: "2026-09-22T11:00:00Z" }),
+      NOW,
+      70,
+      CYCLE,
+    );
+
+    const indexes = await loadIndexes();
+    expect([...indexes.handovers]).toEqual([
+      ["claude:mac", { atMs: Date.parse("2026-09-22T10:00:00Z"), fromMs: CYCLE.startMs }],
+    ]);
+    const { eventsByProvider } = await loadEvents(["claude", WORK, HOME], GROUPS, 0);
+    const claude = eventsByProvider.claude!.map((event) => [event.machineId, event.tokens]);
+    // The previous cycle's reading stays; this cycle's reading before the handover goes; after it, it counts again.
+    expect(claude).toEqual(
+      expect.arrayContaining([
+        ["mac", 100],
+        ["pc", 40],
+        ["mac", 5],
+        ["mac", 6],
+      ]),
+    );
+    expect(claude).not.toContainEqual(["mac", 300]);
+    expect(eventsByProvider[WORK]!.map((event) => event.tokens)).toEqual([320, 320]);
+  });
+
+  it("records no handover without the cycle, so the next report with one does", async () => {
+    await storeOk(report({ providers: { claude: 300 }, timestamp: "2026-09-21T10:00:00Z" }), NOW, 70, CYCLE);
+    await storeOk(report({ providers: { [WORK]: 320 }, timestamp: "2026-09-22T10:00:00Z" }), NOW, 70, null);
+    expect((await loadIndexes()).handovers.size).toBe(0);
+    await storeOk(report({ providers: { [WORK]: 330 }, timestamp: "2026-09-22T11:00:00Z" }), NOW, 70, CYCLE);
+    expect((await loadIndexes()).handovers.get("claude:mac")?.atMs).toBe(Date.parse("2026-09-22T11:00:00Z"));
+  });
+
+  it("counts every account toward the provider cap", async () => {
+    for (let i = 0; i < MAX_ACCOUNTS; i++) {
+      await storeOk(report({ providers: { [`claude~${String(i).padStart(12, "0")}`]: 10 } }), NOW, 70, null);
+    }
+    const refused = await storeReport(report({ providers: { [WORK]: 10 } }), NOW, 70, null);
+    expect(refused).toEqual({ ok: false, refused: "too_many_providers", limit: MAX_ACCOUNTS });
   });
 });

@@ -6,7 +6,7 @@ import { getCycle } from "@/lib/cycle";
 import { parseOfficialPercent } from "@/lib/ground-truth";
 import { log } from "@/lib/log";
 import type { OfficialUsageUpdate } from "@/lib/official-usage";
-import { providerLabel } from "@/lib/providers";
+import { accountLabel, providerLabel } from "@/lib/providers";
 import { getRedis } from "@/lib/redis";
 import { KEYS } from "@/lib/redis-keys";
 import { countsForProvider, parseStoredSettings, settingsFromConfig, type UsageSettings } from "@/lib/settings";
@@ -187,7 +187,9 @@ export async function checkIngestAlerts(report: UsageReport, now: Date): Promise
 
     const config = getConfig();
     const indexes = await loadIndexes();
-    const settings = parseStoredSettings(indexes.settings, settingsFromConfig(config));
+    // Every known id among the defaults, so an account never saved on the panel gets its provider's limit.
+    const knownIds = [...indexes.providers.map((provider) => provider.providerId), ...providerIds];
+    const settings = parseStoredSettings(indexes.settings, settingsFromConfig(config, knownIds));
     const { alerts } = settings;
     if (!alerts.webhookUrl || !settings.useTokenLimits) return;
 
@@ -208,7 +210,7 @@ export async function checkIngestAlerts(report: UsageReport, now: Date): Promise
 
       await evaluateAlerts({
         providerId,
-        label: providerLabel(providerId),
+        label: accountLabel(providerId, settings.accountNames),
         usedFraction: summary.total / limit,
         cycle: { startMs, endMs, timeZone: settings.reset.timeZone },
         settings: alerts,
@@ -246,7 +248,7 @@ export async function checkOfficialUsageAlerts(update: OfficialUsageUpdate, now:
 
     await evaluateAlerts({
       providerId: update.providerId,
-      label: providerLabel(update.providerId),
+      label: accountLabel(update.providerId, settings.accountNames),
       usedFraction: percent / 100,
       cycle: { startMs: cycle.start.getTime(), endMs: cycle.end.getTime(), timeZone: settings.reset.timeZone },
       settings: alerts,

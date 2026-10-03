@@ -1,4 +1,5 @@
 import { type AlertsFormat, type BudgetPeriod, isValidTimeZone } from "@/lib/config";
+import { isAccountId, labelProviders, MAX_ACCOUNT_NAME_LENGTH, normalizeAccountName } from "@/lib/providers";
 import {
   MAX_ALERT_THRESHOLDS,
   MAX_GROUPS,
@@ -54,7 +55,15 @@ export interface DraftSubLimit {
 
 export interface DraftProvider {
   id: string;
+  /**
+   * What names it on the panel: "Claude", or for an account "Claude · Work"
+   * (see `withLabels`, which keeps it in step with `accountName`).
+   */
   label: string;
+  /** The provider's own label, "Claude", whether or not this is one of its accounts. */
+  providerLabel: string;
+  /** An account's name as typed (empty: none, it shows the start of its hash); always empty for a provider. */
+  accountName: string;
   /** This cycle's model ids (without their dates), to match a sub-limit's parts against. */
   models: string[];
   /** False: hidden from the dashboard. */
@@ -107,6 +116,7 @@ export interface SettingsRequest {
   hiddenProviders: string[];
   excludedProviders: Record<string, string[]>;
   subLimits: Record<string, SubLimit[]>;
+  accountNames: Record<string, string>;
   alerts: {
     webhookUrl: string | null;
     thresholds: number[];
@@ -126,6 +136,7 @@ export interface SettingsRequest {
 export type DraftProblem =
   | { code: "at_least_one_visible_account" }
   | { code: "invalid_provider_limit"; label: string }
+  | { code: "invalid_account_name"; label: string }
   | { code: "reset_time_format_error" }
   | { code: "invalid_time_zone" }
   | { code: "invalid_group_color"; id: string }
@@ -151,6 +162,10 @@ export function draftFrom(view: SettingsView): Draft {
     useTokenLimits,
     providers: view.providers.map((provider) => ({
       ...provider,
+      providerLabel: provider.label,
+      accountName: Object.hasOwn(view.settings.accountNames, provider.id)
+        ? view.settings.accountNames[provider.id]!
+        : "",
       visible: !hiddenProviders.includes(provider.id),
       limitText: String(limits[provider.id]),
       savedLimit: limits[provider.id]!,
@@ -188,6 +203,32 @@ export function draftFrom(view: SettingsView): Draft {
       format: view.settings.alerts.format,
       locale: view.settings.alerts.locale,
     },
+  };
+}
+
+/**
+ * The draft with every provider's `label` worked out from the names as typed:
+ * "Claude · Work" for a named account, "Claude · 3fa94c" until it has one, and
+ * "Claude · no account" (`unaccounted`, translated) for the provider itself
+ * next to its accounts. A name too long to save still shows, cut short.
+ */
+export function withLabels(draft: Draft, unaccounted: string): Draft {
+  const names: Record<string, string> = {};
+  for (const provider of draft.providers) {
+    const name = provider.accountName.trim().replace(/\s+/g, " ");
+    if (isAccountId(provider.id) && name !== "") names[provider.id] = name.slice(0, MAX_ACCOUNT_NAME_LENGTH);
+  }
+  const labels = labelProviders(
+    draft.providers.map((provider) => provider.id),
+    names,
+    unaccounted,
+  );
+  return {
+    ...draft,
+    providers: draft.providers.map((provider) => ({
+      ...provider,
+      label: labels[provider.id]?.label ?? provider.label,
+    })),
   };
 }
 
@@ -332,6 +373,14 @@ export function toRequest(draft: Draft): { request: SettingsRequest } | { proble
     return { problem: { code: "invalid_provider_limit", label: badLimit.label } };
   }
 
+  const accountNames: Record<string, string> = {};
+  for (const provider of draft.providers) {
+    if (!isAccountId(provider.id) || provider.accountName.trim() === "") continue;
+    const name = normalizeAccountName(provider.accountName);
+    if (name === null) return { problem: { code: "invalid_account_name", label: provider.label } };
+    accountNames[provider.id] = name;
+  }
+
   const time = /^([01]\d|2[0-3]):([0-5]\d)/.exec(draft.time);
   if (!time) return { problem: { code: "reset_time_format_error" } };
 
@@ -386,6 +435,7 @@ export function toRequest(draft: Draft): { request: SettingsRequest } | { proble
         draft.groups.filter((group) => group.excluded.length > 0).map((group) => [group.id, group.excluded]),
       ),
       subLimits,
+      accountNames,
       alerts: {
         webhookUrl,
         thresholds: [...thresholds].sort((a, b) => a - b),

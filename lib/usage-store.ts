@@ -2,9 +2,17 @@ import type { UsageEvent } from "@/lib/aggregate";
 import { MAX_MACHINES } from "@/lib/config";
 import type { KnownMachine } from "@/lib/dashboard";
 import { reportCheckpoints } from "@/lib/days";
+import {
+  type Handover,
+  handedOverProviders,
+  handoverField,
+  isSuperseded,
+  parseHandovers,
+  serializeHandover,
+} from "@/lib/handover";
 import { type CycleSummary, HISTORY_RETENTION, parseCycleSummary, serializeCycleSummary } from "@/lib/history";
 import { type OfficialUsageUpdate, officialUsageField, storedEntryFor } from "@/lib/official-usage";
-import { MAX_PROVIDERS, mergeProviderIds, normalizeProviderId } from "@/lib/providers";
+import { MAX_ACCOUNTS, mergeProviderIds, normalizeProviderId } from "@/lib/providers";
 import { getRedis, toStringRecord } from "@/lib/redis";
 import { KEYS } from "@/lib/redis-keys";
 import { TxPlan } from "@/lib/redis-tx";
@@ -20,52 +28,7 @@ import {
 } from "@/lib/settings";
 import type { ReportMode, UsageReport } from "@/lib/validation";
 
-/**
- * Redis layout
- *
- *   usage:settings                       STRING provider limits and shared reset/display settings
- *   usage:providers                      HASH providerId → first-seen ms
- *   usage:events:{providerId}:{groupId}  ZSET  score = report time (epoch ms)
- *                                              member = {"m": machineId, "t": tokens, "ts": ms,
- *                                                        "b": {modelId: tokens}, "$": costUsd,
- *                                                        "$b": {modelId: costUsd}, "c": 1, "x": 1}
- *                                              ("b", the split by model, only from clients that send one;
- *                                              "$"/"$b", the API-list-price cost estimate and its split by
- *                                              model, only from a client that opted in (lib/setup.ts COST);
- *                                              "c" marks a day's checkpoint, see lib/days.ts; "x" a merged
- *                                              machine's carry-over, see lib/machine-merge.ts)
- *   usage:groups            HASH  groupId   → {"color": "#rrggbb", "ts": first-seen ms}
- *                                 (a bare ms number in entries older than group colours)
- *   usage:machines          HASH  providerId:machineId → {"g": groupId, "ts": ms, "t": tokens}
- *   usage:official           HASH  providerId, or providerId:subLimitId →
- *                                  {"raw": "45.5", "enteredAt": ms, "cycleStartMs": ms}
- *                                  (the ground-truth field on the dashboard; see lib/official-usage.ts)
- *
- * One time-ordered set per provider/group makes all filters native commands:
- * provider and group are in the key, a period is a score range. The reset
- * therefore needs no job and deletes nothing — the cycle is just the lower
- * bound of the query, and changing the reset time or the period re-slices
- * history. Members are unique per (provider, machine, tokens, time), so a
- * retried POST is a no-op.
- *
- * A report split by day (and hour) also leaves a checkpoint at the end of each
- * finished day and hour of its cycle: the machine's running total at that
- * moment. Every later report sends the same days again, so these are no-ops
- * too, until a day's total changes.
- *
- * Pre-provider data (a bare `usage:events:{groupId}` set, and `usage:machines`
- * fields without a `providerId:` prefix, both from before providers existed)
- * is no longer read here. Run `npm run migrate:legacy -- --apply`
- * (lib/migrate-legacy.ts) against the store once, before deploying a build
- * without this fallback, to fold it under the "deepseek" provider.
- *
- * The groups are a hash of their own rather than a list inside the settings
- * document because the machines all report at the top of the hour: a group
- * nobody defined has to be registered atomically. HSETNX does that inside the
- * report's transaction, and never touches a group that is already defined; a
- * read-modify-write of one JSON document would let concurrent reports (or a
- * save on the panel) overwrite each other.
- */
+// The key layout, and why it is shaped this way, is documented in lib/redis-keys.ts.
 
 const DAY_MS = 86_400_000;
 
@@ -147,8 +110,12 @@ export type StoreReportResult =
  * written — the caps bound runaway growth, they are not an exact invariant
  * (see lib/config.ts MAX_MACHINES).
  */
-async function checkRegistryCaps(report: UsageReport, heartbeat: boolean): Promise<StoreReportRefusal | null> {
+async function checkRegistryCaps(
+  report: UsageReport,
+  heartbeat: boolean,
+): Promise<{ refused: StoreReportRefusal | null; handovers: string[] }> {
   const providers = Object.entries(report.providers);
+  const bases = handedOverProviders(Object.keys(report.providers));
   const redis = getRedis();
   const caps = redis.pipeline();
   const plan = new TxPlan();
@@ -163,27 +130,39 @@ async function checkRegistryCaps(report: UsageReport, heartbeat: boolean): Promi
     for (const [providerId] of providers) {
       plan.add(`machineExists:${providerId}`, () => caps.hexists(KEYS.machines, `${providerId}:${report.machineId}`));
     }
+    // A provider handed over to its accounts: does the machine have a row without an account, and no handover yet?
+    for (const base of bases) {
+      plan.add(`baseRow:${base}`, () => caps.hexists(KEYS.machines, `${base}:${report.machineId}`));
+      plan.add(`handover:${base}`, () => caps.hexists(KEYS.handovers, handoverField(base, report.machineId)));
+    }
   }
   const results: unknown[] = await caps.exec();
+  const done = (refused: StoreReportRefusal | null, handovers: string[] = []) => ({ refused, handovers });
 
   const groupCount = Number(plan.result(results, "groupCount"));
   const groupExists = Number(plan.result(results, "groupExists")) === 1;
-  if (!groupExists && groupCount >= MAX_GROUPS) return "too_many_groups";
-  if (heartbeat) return null;
+  if (!groupExists && groupCount >= MAX_GROUPS) return done("too_many_groups");
+  if (heartbeat) return done(null);
 
   const providerCount = Number(plan.result(results, "providerCount"));
   const newProviderCount = providers.filter(
     ([providerId]) => Number(plan.result(results, `providerExists:${providerId}`)) === 0,
   ).length;
-  if (providerCount + newProviderCount > MAX_PROVIDERS) return "too_many_providers";
+  if (providerCount + newProviderCount > MAX_ACCOUNTS) return done("too_many_providers");
 
   const machineCount = Number(plan.result(results, "machineCount"));
   const newMachineCount = providers.filter(
     ([providerId]) => Number(plan.result(results, `machineExists:${providerId}`)) === 0,
   ).length;
-  if (machineCount + newMachineCount > MAX_MACHINES) return "too_many_machines";
+  if (machineCount + newMachineCount > MAX_MACHINES) return done("too_many_machines");
 
-  return null;
+  return done(
+    null,
+    bases.filter(
+      (base) =>
+        Number(plan.result(results, `baseRow:${base}`)) === 1 && Number(plan.result(results, `handover:${base}`)) === 0,
+    ),
+  );
 }
 
 /**
@@ -212,9 +191,9 @@ export async function storeReport(
   const providers = Object.entries(report.providers);
   const heartbeat = providers.length === 0;
 
-  const refused = await checkRegistryCaps(report, heartbeat);
+  const { refused, handovers } = await checkRegistryCaps(report, heartbeat);
   if (refused === "too_many_groups") return { ok: false, refused, limit: MAX_GROUPS };
-  if (refused === "too_many_providers") return { ok: false, refused, limit: MAX_PROVIDERS };
+  if (refused === "too_many_providers") return { ok: false, refused, limit: MAX_ACCOUNTS };
   if (refused === "too_many_machines") return { ok: false, refused, limit: MAX_MACHINES };
 
   const oldestMs = now.getTime() - retentionDays * DAY_MS;
@@ -252,6 +231,16 @@ export async function storeReport(
       machineEntries[`${providerId}:${report.machineId}`] = lastReport;
     }
     plan.add(null, () => tx.hset(KEYS.machines, machineEntries));
+    // Without the cycle there is no start to supersede from: the next report records the handover.
+    if (cycle) {
+      for (const base of handovers) {
+        const handover = serializeHandover({
+          atMs: report.timestampMs,
+          fromMs: Math.min(cycle.startMs, report.timestampMs),
+        });
+        plan.add(null, () => tx.hsetnx(KEYS.handovers, handoverField(base, report.machineId), handover));
+      }
+    }
     for (const [providerId] of providers) {
       const members = checkpoints
         .filter((checkpoint) => checkpoint.providerId === providerId)
@@ -372,6 +361,8 @@ export interface StoreIndexes {
   machines: ProviderMachine[];
   /** The official-usage fields, unparsed; see lib/official-usage.ts. */
   officialUsage: Record<string, string>;
+  /** `providerId:machineId` → when that machine handed the provider over to its accounts; see lib/handover.ts. */
+  handovers: Map<string, Handover>;
 }
 
 /**
@@ -386,7 +377,9 @@ export async function loadIndexes(): Promise<StoreIndexes> {
   indexes.hgetall(KEYS.providers);
   indexes.hgetall(KEYS.machines);
   indexes.hgetall(KEYS.officialUsage);
-  const [rawSettings, rawGroups, rawProviders, rawMachines, rawOfficialUsage]: unknown[] = await indexes.exec();
+  indexes.hgetall(KEYS.handovers);
+  const [rawSettings, rawGroups, rawProviders, rawMachines, rawOfficialUsage, rawHandovers]: unknown[] =
+    await indexes.exec();
 
   const groups: IndexedGroup[] = Object.entries(toStringRecord(rawGroups)).map(([groupId, raw]) =>
     parseGroupEntry(groupId, raw),
@@ -421,6 +414,7 @@ export async function loadIndexes(): Promise<StoreIndexes> {
     providers,
     machines,
     officialUsage: toStringRecord(rawOfficialUsage),
+    handovers: parseHandovers(toStringRecord(rawHandovers)),
   };
 }
 
@@ -458,7 +452,10 @@ export async function loadReportContext(): Promise<{ settings: string | null; pr
 
 /**
  * All reports of `groups` since `sinceMs`, and for every group whether it has
- * any stored report at all (also older ones). One round trip.
+ * any stored report at all (also older ones). One round trip. A machine's
+ * readings of a provider it has since handed over to its accounts are left
+ * out for the cycle of the handover (lib/handover.ts), here, so that every
+ * reader (dashboard, archive, alerts, export) agrees.
  */
 export async function loadEvents(
   providerIds: string[],
@@ -483,7 +480,9 @@ export async function loadEvents(
       request(providerId, group.groupId, KEYS.events(providerId, group.groupId));
     }
   }
+  plan.add("handovers", () => reads.hgetall(KEYS.handovers));
   const results: unknown[] = await reads.exec();
+  const handovers = parseHandovers(toStringRecord(plan.result(results, "handovers")));
   const activeGroups = new Set<string>();
   const seenEvents = new Map<string, Set<string>>();
 
@@ -495,7 +494,7 @@ export async function loadEvents(
       seenEvents.set(providerId, seen);
       for (const raw of members) {
         const event = parseEvent(raw, groupId);
-        if (!event) continue;
+        if (!event || isSuperseded(handovers, providerId, event.machineId, event.ts)) continue;
         const identity = JSON.stringify([
           event.machineId,
           event.groupId,

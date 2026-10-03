@@ -124,6 +124,35 @@ describe("POST|GET /api/usage", () => {
     expect(body.cycle.timeZone).toBeTruthy();
   });
 
+  it("GET lists the accounts feature, and the known providers without their accounts", async () => {
+    expect((await POST(post(validReport({ providers: { claude: 5, "claude~3fa94c0b12de": 10 } })))).status).toBe(201);
+    const body = await (await GET(new Request(URL, { headers: AUTH }))).json();
+    expect(body.features).toEqual(["accounts"]);
+    expect(body.providers).toEqual(["claude"]);
+  });
+
+  it("takes an older client's report without an account next to a newer one's with accounts", async () => {
+    const old = await POST(post(validReport({ machineId: "old-pc", providers: { claude: 700, deepseek: 3 } })));
+    expect(old.status).toBe(201);
+    const fresh = await POST(
+      post(
+        validReport({
+          providers: { "claude~3fa94c0b12de": 400, "claude~0123456789ab": 90, claude: 2 },
+          models: { "claude~3fa94c0b12de": { "claude-opus-5": 400 } },
+        }),
+      ),
+    );
+    expect(fresh.status).toBe(201);
+    expect((await fresh.json()).providersRegistered).toEqual(["claude~3fa94c0b12de", "claude~0123456789ab"]);
+  });
+
+  it("refuses an account id that is not 12 hex digits", async () => {
+    for (const id of ["claude~xyz", "claude~3FA94C0B12DE0", "~3fa94c0b12de", "claude~3fa94c0b12de~1"]) {
+      const response = await POST(post(validReport({ providers: { [id]: 1 } })));
+      expect(response.status).toBe(400);
+    }
+  });
+
   describe("per-machine tokens (lib/tokens.ts), alongside the master USAGE_API_TOKEN", () => {
     it("accepts an unbound per-machine token exactly like the master token", async () => {
       const issued = await createToken("laptop", null, new Date());

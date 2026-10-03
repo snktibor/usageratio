@@ -1,7 +1,14 @@
 /**
  * Redis key layout — every key name the app uses, in one place.
  *
+ * A `providerId` below is a provider (`claude`) or one account of it
+ * (`claude~3fa94c0b12de`: the provider, "~", and 12 hex digits of a hash the
+ * client makes of the logged-in account; see lib/providers.ts). Both are
+ * stored the same way, so an account has its own events, machine rows,
+ * budget, sub-limits, official figure, alerts and history, with no key of its own.
+ *
  *   usage:settings                        STRING provider limits and shared reset/display settings
+ *                                                 (and `accountNames`: account id → its display name)
  *   usage:providers                       HASH   providerId → first-seen ms
  *   usage:events:{providerId}:{groupId}   ZSET   score = report time (epoch ms)
  *                                                 member = {"m": machineId, "t": tokens, "ts": ms,
@@ -15,6 +22,11 @@
  *                                 (a bare ms number in entries older than group colours)
  *   usage:machines          HASH  providerId:machineId → {"g": groupId, "ts": ms, "t": tokens,
  *                                 "md": "manual", "iv": intervalMinutes} ("md"/"iv" only when not the default)
+ *   usage:handovers         HASH  providerId:machineId → {"at": ms, "from": ms}: the machine's first
+ *                                 report of an account of that provider, and the start of its cycle.
+ *                                 The machine's readings of the provider without an account in
+ *                                 [from, at) no longer count (see lib/handover.ts). Only ever a
+ *                                 providerId without an account.
  *   usage:official           HASH  providerId, or providerId:subLimitId →
  *                                  {"raw": "45.5", "enteredAt": ms, "cycleStartMs": ms}
  *                                  (the ground-truth field on the dashboard; see lib/official-usage.ts)
@@ -83,6 +95,7 @@ export const KEYS = {
   providers: "usage:providers",
   groups: "usage:groups",
   machines: "usage:machines",
+  handovers: "usage:handovers",
   officialUsage: "usage:official",
   events: (providerId: string, groupId: string) => `usage:events:${providerId}:${groupId}`,
   history: (providerId: string) => `usage:history:${providerId}`,

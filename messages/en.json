@@ -10,7 +10,8 @@
     "copy_aria_label": "Copy {label}",
     "copied_aria": "{label} on the clipboard.",
     "selected_aria": "{label} selected.",
-    "preview_aria": "{label} preview"
+    "preview_aria": "{label} preview",
+    "no_account": "no account"
   },
   "HomePage": {
     "dashboard_updated_prefix": "Updated ",
@@ -124,6 +125,7 @@
     "group_already_exists": "There is already a group named “{id}”.",
     "max_groups_reached": "A maximum of {maxGroups} groups can be added.",
     "invalid_provider_limit": "The limit for {label} must be a positive integer, e.g. 500 000.",
+    "invalid_account_name": "The name of {label} must be at most {maxLength} characters long.",
     "invalid_group_color": "The color of the “{id}” group is not a valid HEX code (e.g. #3987e5).",
     "models_hint_multiple": "Part of the model ID, separated by commas if multiple.",
     "models_hint_example": "Part of the model ID, for example: {known}.",
@@ -152,6 +154,10 @@
     "providers_visible_aria": "Providers shown on the dashboard",
     "providers_last_visible": "At least one provider must be visible",
     "providers_hidden_explanation": "A provider switched off disappears from the dashboard and its AI account selector. Machine reports are still stored by the server: switched back on, it returns with its history.",
+    "account_names_heading": "Accounts",
+    "account_names_explanation": "A recent client also reports which Claude Code or Codex account its machine is logged into: as an anonymous code, never an email address. Each account then has a budget and sub-limits of its own; until they are saved here, it starts from its provider's. Name the accounts, such as Work or Personal; until then they show the start of their code.",
+    "account_name_aria": "Name of the account {code}",
+    "account_name_placeholder": "e.g. Work",
     "danger_heading": "Danger zone",
     "provider_delete_heading": "Delete a provider",
     "provider_delete_explanation": "Removes a provider, such as Claude or OpenAI, with all of its stored reports and settings. Only a provider switched off under Providers above can be deleted.",

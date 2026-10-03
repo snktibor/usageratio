@@ -1,7 +1,7 @@
 "use client";
 
 import { useTranslations } from "next-intl";
-import { createElement, Fragment, type ReactNode, useEffect, useRef, useState } from "react";
+import { createElement, Fragment, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import {
   type AlertsDraft,
   type Draft,
@@ -12,6 +12,7 @@ import {
   groupNameProblem,
   parseLimit,
   toRequest,
+  withLabels,
   withNewGroup,
 } from "@/components/settings/draft";
 import { problemText } from "@/components/settings/problem-text";
@@ -47,6 +48,8 @@ export function useSettingsForm(
   onSaved: () => void,
 ): { draft: Draft; actions: SettingsFormActions; problem: ReactNode | null; saving: boolean; dirty: boolean } {
   const t = useTranslations("Settings");
+  const tCommon = useTranslations("Common");
+  const unaccounted = tCommon("no_account");
   const router = useRouter();
   /** The draft as last saved (or as loaded): what `dirty` compares against. */
   const [baseline, setBaseline] = useState<Draft>(() => draftFrom(view));
@@ -67,6 +70,8 @@ export function useSettingsForm(
   }, [view]);
 
   const dirty = JSON.stringify(draft) !== JSON.stringify(baseline);
+  /** The draft as the sections show it: every provider's label follows the account names as typed. */
+  const labeled = useMemo(() => withLabels(draft, unaccounted), [draft, unaccounted]);
 
   const patch = (changes: Partial<Draft>) => setDraft((current) => ({ ...current, ...changes }));
 
@@ -164,7 +169,7 @@ export function useSettingsForm(
       setDraft(pending);
     }
 
-    const result = toRequest(pending);
+    const result = toRequest(withLabels(pending, unaccounted));
     if ("problem" in result) {
       setProblem(problemText(t, result.problem));
       return;
@@ -249,7 +254,7 @@ export function useSettingsForm(
   };
 
   return {
-    draft,
+    draft: labeled,
     problem,
     saving,
     dirty,

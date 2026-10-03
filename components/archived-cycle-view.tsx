@@ -1,7 +1,8 @@
 "use client";
 
 import { useLocale, useTranslations } from "next-intl";
-import { useCallback, useState } from "react";
+import { useCallback, useId, useState } from "react";
+import { type AccountOption, AccountSelect } from "@/components/account-select";
 import { CycleHistory } from "@/components/cycle-history";
 import type { HistoryContext } from "@/components/dashboard-view";
 import { writeProviderCookie } from "@/components/dashboard-view";
@@ -12,9 +13,7 @@ import { modelKey, modelLabel } from "@/lib/models";
 import { NEUTRAL_COLOR } from "@/lib/settings";
 
 /** One provider's archived summary of the cycle on screen; null when it has none (it did not report then). */
-export interface PastSummary {
-  id: string;
-  label: string;
+export interface PastSummary extends AccountOption {
   summary: CycleSummary | null;
 }
 
@@ -80,6 +79,7 @@ export function ArchivedCycleView({
   const locale = useLocale();
   const t = useTranslations("Widgets");
   const [selectedId, setSelectedId] = useState(summaries[0]?.id ?? "");
+  const pickerId = useId();
   const selectProvider = useCallback((providerId: string) => {
     setSelectedId(providerId);
     writeProviderCookie(providerId);
@@ -97,19 +97,9 @@ export function ArchivedCycleView({
       >
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-hairline pb-4">
           <h1 className="text-base font-medium">{t("summary_heading")}</h1>
-          <label className="flex items-center gap-2 text-sm text-ink-3">
+          <label htmlFor={pickerId} className="flex items-center gap-2 text-sm text-ink-3">
             <span>{t("ai_account")}</span>
-            <select
-              value={selected.id}
-              onChange={(event) => selectProvider(event.target.value)}
-              className="rounded-md border border-rule bg-page px-3 py-2 font-medium text-ink outline-none transition-colors hover:border-ink-3 focus:border-ink-3"
-            >
-              {summaries.map((entry) => (
-                <option key={entry.id} value={entry.id}>
-                  {entry.label}
-                </option>
-              ))}
-            </select>
+            <AccountSelect id={pickerId} value={selected.id} options={summaries} onChange={selectProvider} />
           </label>
         </div>
 

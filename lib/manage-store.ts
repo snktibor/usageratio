@@ -1,6 +1,7 @@
 import type { UsageEvent } from "@/lib/aggregate";
 import type { ResetConfig, TokenMode } from "@/lib/config";
 import { getCycle, getDaySegments } from "@/lib/cycle";
+import { handoverField, serializeHandover } from "@/lib/handover";
 import { carryOver, type MergeCycle, type MergeUnit } from "@/lib/machine-merge";
 import { getRedis } from "@/lib/redis";
 import { KEYS } from "@/lib/redis-keys";
@@ -218,6 +219,12 @@ export async function moveMachine(
   // The index keeps whichever of the two entries reported last, now under the new id and group.
   const newest = existing && existing.lastSeenAt > source.lastSeenAt ? existing : source;
   if (renamed) tx.hdel(KEYS.machines, `${providerId}:${machineId}`);
+  // A handover to the accounts (lib/handover.ts) follows the machine's new id, unless that id has one already.
+  const handover = renamed ? indexes.handovers.get(handoverField(providerId, machineId)) : undefined;
+  if (handover) {
+    tx.hdel(KEYS.handovers, handoverField(providerId, machineId));
+    tx.hsetnx(KEYS.handovers, handoverField(providerId, newMachineId), serializeHandover(handover));
+  }
   tx.hset(KEYS.machines, {
     [`${providerId}:${newMachineId}`]: JSON.stringify({
       g: newGroupId,
@@ -272,6 +279,7 @@ export async function deleteMachine(providerId: string, machineId: string): Prom
     tx.zrem(key, ...matches.map((entry) => entry.raw));
   }
   tx.hdel(KEYS.machines, `${providerId}:${machineId}`);
+  tx.hdel(KEYS.handovers, handoverField(providerId, machineId));
   await tx.exec();
 
   return { ok: true, affected: { events: eventsTouched, machines: 1, groups: 0 } };
@@ -462,7 +470,7 @@ export async function deleteGroup(groupId: string, force: boolean, now: Date): P
   return { ok: true, affected: { events: eventsTouched, machines: machineFields.length, groups: 1 } };
 }
 
-/** Strips `providerId` from `limits`, `subLimits`, `hiddenProviders` and every `excludedProviders` entry of the settings document; a no-op without a stored document or reference. */
+/** Strips `providerId` from `limits`, `subLimits`, `accountNames`, `hiddenProviders` and every `excludedProviders` entry of the settings document; a no-op without a stored document or reference. */
 async function scrubProviderInSettings(providerId: string, now: Date): Promise<void> {
   const raw = await loadRawSettings();
   if (!raw) return;
@@ -487,6 +495,12 @@ async function scrubProviderInSettings(providerId: string, now: Date): Promise<v
     const subLimits = { ...doc.subLimits };
     delete subLimits[providerId];
     next.subLimits = subLimits;
+    changed = true;
+  }
+  if (isRecord(doc.accountNames) && Object.hasOwn(doc.accountNames, providerId)) {
+    const accountNames = { ...doc.accountNames };
+    delete accountNames[providerId];
+    next.accountNames = accountNames;
     changed = true;
   }
   if (Array.isArray(doc.hiddenProviders) && doc.hiddenProviders.includes(providerId)) {
@@ -554,12 +568,14 @@ export async function deleteProvider(providerId: string, force: boolean, now: Da
   const officialFields = Object.keys(indexes.officialUsage).filter(
     (field) => field === providerId || field.startsWith(`${providerId}:`),
   );
+  const handoverFields = [...indexes.handovers.keys()].filter((field) => field.startsWith(`${providerId}:`));
 
   const tx = redis.multi();
   for (const key of activeKeys) tx.del(key);
   if (machineFields.length > 0) tx.hdel(KEYS.machines, ...machineFields);
   tx.hdel(KEYS.providers, providerId);
   if (officialFields.length > 0) tx.hdel(KEYS.officialUsage, ...officialFields);
+  if (handoverFields.length > 0) tx.hdel(KEYS.handovers, ...handoverFields);
   await tx.exec();
 
   await scrubProviderInSettings(providerId, now);

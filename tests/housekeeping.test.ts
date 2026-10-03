@@ -225,6 +225,7 @@ describe("runHousekeeping", () => {
       providers: { removed: 0, ids: [] },
       groups: { removed: 0, ids: [] },
       officialUsage: { removed: 0, ids: [] },
+      handovers: { removed: 0, ids: [] },
       tokens: { removed: 0, ids: [] },
       audit: { removed: 0 },
       history: { archived: 0, ids: [] },

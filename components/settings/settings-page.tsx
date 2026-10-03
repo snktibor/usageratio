@@ -19,6 +19,7 @@ import { useSettingsForm } from "@/components/settings/use-settings-form";
 import { PRIMARY_BUTTON } from "@/components/ui/classes";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Link } from "@/i18n/routing";
+import { providerLabel } from "@/lib/providers";
 import type { SettingsView } from "@/lib/settings";
 
 /** The menu's entries, in page order; each is a `<section id="settings-…">` below. */
@@ -120,6 +121,7 @@ export function SettingsPage({ view }: { view: SettingsView }) {
   const [machineIds, setMachineIds] = useState<string[]>([]);
   const listedProviders = draft.providers.filter((provider) => !deletedProviderIds.includes(provider.id));
   const visibleProviders = draft.providers.filter((provider) => provider.visible);
+  const providerLabels = new Map(draft.providers.map((provider) => [provider.id, provider.label]));
 
   // "Saved" lasts until the next change.
   useEffect(() => {
@@ -209,6 +211,7 @@ export function SettingsPage({ view }: { view: SettingsView }) {
                 providers={listedProviders}
                 visibleCount={visibleProviders.length}
                 onToggle={(id, visible) => actions.patchProvider(id, { visible })}
+                onRename={(id, accountName) => actions.patchProvider(id, { accountName })}
               />
             </SettingsGroup>
 
@@ -235,6 +238,7 @@ export function SettingsPage({ view }: { view: SettingsView }) {
                 groups={draft.groups}
                 onManaged={actions.refresh}
                 onMachineIds={setMachineIds}
+                labelOf={(providerId) => providerLabels.get(providerId) ?? providerLabel(providerId)}
               />
             </SettingsGroup>
 

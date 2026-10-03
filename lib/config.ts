@@ -118,7 +118,7 @@ export const MAX_CLOCK_SKEW_MINUTES = 10;
 
 /**
  * The registry caps `storeReport` (lib/usage-store.ts) refuses to grow past:
- * MAX_GROUPS (lib/settings.ts) and MAX_PROVIDERS (lib/providers.ts) are the
+ * MAX_GROUPS (lib/settings.ts) and MAX_ACCOUNTS (lib/providers.ts) are the
  * other two. A concurrent first report of two never-seen machines (or groups,
  * or providers) can overshoot its cap by a few — the check reads the count
  * before the write, not inside its transaction — this is anti-bloat, not an
@@ -173,6 +173,8 @@ export interface AppConfig {
   excludedProviders: Record<string, string[]>;
   /** providerId → its sub-limits, such as Claude's Fable: see lib/sub-limits.ts. */
   subLimits: Record<string, SubLimit[]>;
+  /** Account id (`claude~3fa94c0b12de`) → the name the settings panel gave it; see lib/providers.ts. */
+  accountNames: Record<string, string>;
   /** Threshold webhook alerts; see lib/alerts.ts. */
   alerts: AlertsConfig;
   tokenMode: TokenMode;
@@ -259,6 +261,7 @@ export function getConfig(env: Record<string, string | undefined> = process.env)
     hiddenProviders: [],
     excludedProviders: {},
     subLimits: {},
+    accountNames: {},
     alerts: { ...DEFAULT_ALERTS, thresholds: [...DEFAULT_ALERTS.thresholds] },
     tokenMode,
     reportIntervalMinutes: REPORT_INTERVAL_MINUTES,

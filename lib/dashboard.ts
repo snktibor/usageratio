@@ -2,7 +2,7 @@ import { summarizeCost, summarizeUsage, type UsageEvent } from "@/lib/aggregate"
 import type { AppConfig, BudgetPeriod, TokenMode } from "@/lib/config";
 import { type Cycle, getCycle, getDaySegments, getPreviousCycle } from "@/lib/cycle";
 import { type OfficialEntryView, officialUsageField } from "@/lib/official-usage";
-import { providerLabel } from "@/lib/providers";
+import { labelProviders } from "@/lib/providers";
 import { assessQuota, type QuotaAssessment } from "@/lib/quota";
 import {
   configForProvider,
@@ -130,7 +130,12 @@ export interface DashboardModel {
 /** One provider/account and the complete dashboard calculated for it. */
 export interface ProviderDashboardModel {
   id: string;
+  /** "Claude", or for an account "Claude · Work"; see lib/providers.ts `labelProviders`. */
   label: string;
+  /** The provider's own label, "Claude": the account picker groups by it. */
+  providerLabel: string;
+  /** The account's part of `label` ("Work", "3fa94c", or "no account" next to accounts); null for a provider alone. */
+  accountLabel: string | null;
   dashboard: DashboardModel;
   /** The provider's own ground-truth figure, typed on some browser; null while none is stored for this cycle. */
   officialEntry: OfficialEntryView | null;
@@ -327,6 +332,8 @@ export interface ProviderStoreSnapshot {
  * The dashboard of every provider the settings do not hide. A group's reports
  * of a provider it does not count for are left out of that provider's
  * dashboard, and so are its machines there. `config` is the effective one.
+ * `unaccounted` (translated "no account") labels a provider shown next to its
+ * own accounts.
  */
 export function buildProviderDashboards(
   now: Date,
@@ -335,13 +342,19 @@ export function buildProviderDashboards(
   store: ProviderStoreSnapshot,
   officialUsage: Map<string, OfficialEntryView> = new Map(),
   window?: CycleWindow,
+  unaccounted = "no account",
 ): ProviderDashboardModel[] {
-  return visibleProviderIds(config, providerIds).map((providerId) => {
+  const visible = visibleProviderIds(config, providerIds);
+  const labels = labelProviders(visible, config.accountNames, unaccounted);
+  return visible.map((providerId) => {
     const counts = (groupId: string) => countsForProvider(config.excludedProviders, groupId, providerId);
     const subLimits = subLimitsOf(config, providerId);
+    const { label, provider, account } = labels[providerId]!;
     return {
       id: providerId,
-      label: providerLabel(providerId),
+      label,
+      providerLabel: provider,
+      accountLabel: account,
       dashboard: buildDashboard(
         now,
         configForProvider(config, providerId),

@@ -644,6 +644,7 @@ export function buildDemoDataset(now: Date, options: DemoOptions = {}): DemoData
       subLimits: {
         claude: [{ id: "fable", name: "Fable", models: ["fable"], mode: "share", sharePercent: 40, limit: 200_000 }],
       },
+      accountNames: {},
       // Demo mode is read-only and never sends real webhooks: alerts stay off.
       alerts: { ...DEFAULT_ALERTS, thresholds: [...DEFAULT_ALERTS.thresholds] },
     },

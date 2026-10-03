@@ -46,8 +46,8 @@ function sameEntry(a: MachineEntry, b: MachineEntry): boolean {
   return a.providerId === b.providerId && a.machineId === b.machineId;
 }
 
-function providerList(providerIds: string[]): string {
-  return providerIds.map(providerLabel).join(", ");
+function providerList(providerIds: string[], labelOf: (providerId: string) => string): string {
+  return providerIds.map(labelOf).join(", ");
 }
 
 /** Sends `move` for each entry in turn, stopping at the first failure. */
@@ -84,10 +84,13 @@ export function MachinesSection({
   groups,
   onManaged,
   onMachineIds,
+  labelOf = providerLabel,
 }: {
   titleId: string;
   groups: DraftGroup[];
   onManaged: () => void;
+  /** What names a provider or account on the list ("Claude · Work"); the panel's draft knows the names. */
+  labelOf?: (providerId: string) => string;
   /** Every machine id on the list, sorted, each time the list changes: the token section binds tokens to them. */
   onMachineIds?: (ids: string[]) => void;
 }) {
@@ -144,7 +147,7 @@ export function MachinesSection({
       case "machine_exists":
         return t("manage_machines_rename_exists", {
           id: move.id ?? "",
-          providers: providerLabel(failure.entry.providerId),
+          providers: labelOf(failure.entry.providerId),
         });
       case "invalid_payload":
         return t("manage_machines_rename_invalid");
@@ -205,8 +208,14 @@ export function MachinesSection({
       t("manage_machines_rename_partial", {
         from: row.machineId,
         to: newId,
-        done: providerList(done.map((entry) => entry.providerId)),
-        failed: providerList(row.entries.slice(done.length).map((entry) => entry.providerId)),
+        done: providerList(
+          done.map((entry) => entry.providerId),
+          labelOf,
+        ),
+        failed: providerList(
+          row.entries.slice(done.length).map((entry) => entry.providerId),
+          labelOf,
+        ),
       }),
     );
     reload();
@@ -239,8 +248,14 @@ export function MachinesSection({
     setProblem(
       t("manage_machines_move_partial", {
         id: row.machineId,
-        done: providerList(done.map((entry) => entry.providerId)),
-        failed: providerList(row.entries.slice(done.length).map((entry) => entry.providerId)),
+        done: providerList(
+          done.map((entry) => entry.providerId),
+          labelOf,
+        ),
+        failed: providerList(
+          row.entries.slice(done.length).map((entry) => entry.providerId),
+          labelOf,
+        ),
       }),
     );
     reload();
@@ -271,8 +286,14 @@ export function MachinesSection({
       setProblem(
         t("manage_machines_move_partial", {
           id: merge.row.machineId,
-          done: providerList(done.map((entry) => entry.providerId)),
-          failed: providerList(toMerge.slice(done.length).map((entry) => entry.providerId)),
+          done: providerList(
+            done.map((entry) => entry.providerId),
+            labelOf,
+          ),
+          failed: providerList(
+            toMerge.slice(done.length).map((entry) => entry.providerId),
+            labelOf,
+          ),
         }),
       );
     }
@@ -304,8 +325,11 @@ export function MachinesSection({
           ? t("manage_machines_action_failed")
           : t("manage_machines_delete_partial", {
               id: machineId,
-              done: providerList(done),
-              failed: providerList(toDelete.slice(index).map((rest) => rest.providerId)),
+              done: providerList(done, labelOf),
+              failed: providerList(
+                toDelete.slice(index).map((rest) => rest.providerId),
+                labelOf,
+              ),
             }),
       );
       if (done.length > 0) {
@@ -448,7 +472,7 @@ export function MachinesSection({
                       key={entry.providerId}
                       className="rounded-full border border-rule px-2 py-0.5 text-xs text-ink-2"
                     >
-                      {providerLabel(entry.providerId)}
+                      {labelOf(entry.providerId)}
                     </li>
                   ))}
                 </ul>
@@ -490,7 +514,10 @@ export function MachinesSection({
           title={t("manage_machines_delete_title")}
           body={t("manage_machines_delete_body", {
             id: pendingDelete.machineId,
-            providers: providerList(pendingDelete.entries.map((entry) => entry.providerId)),
+            providers: providerList(
+              pendingDelete.entries.map((entry) => entry.providerId),
+              labelOf,
+            ),
           })}
           cancelLabel={t("cancel")}
           confirmLabel={(secondsLeft) =>

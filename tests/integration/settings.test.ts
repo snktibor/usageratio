@@ -17,6 +17,7 @@ const VALID_UPDATE = {
   hiddenProviders: [],
   excludedProviders: {},
   subLimits: {},
+  accountNames: {},
   alerts: { webhookUrl: null, thresholds: [50, 80, 100], perProvider: true, format: "generic", locale: "en" },
   groups: [],
   removedGroups: [],
@@ -104,7 +105,12 @@ describe("PUT|GET /api/settings", () => {
 
   it("PUT saves and answers 200; GET then reflects the stored document", async () => {
     const cookie = await seedSession(PIN);
-    const update = { ...VALID_UPDATE, limits: { claude: 750_000 }, groups: [{ id: "Work", color: "#3987e5" }] };
+    const update = {
+      ...VALID_UPDATE,
+      limits: { claude: 750_000, "claude~3fa94c0b12de": 300_000 },
+      accountNames: { "claude~3fa94c0b12de": "Work" },
+      groups: [{ id: "Work", color: "#3987e5" }],
+    };
     const putResponse = await PUT(put(JSON.stringify(update), { ...ORIGIN, cookie }));
     expect(putResponse.status).toBe(200);
     const putBody = await putResponse.json();
@@ -114,7 +120,8 @@ describe("PUT|GET /api/settings", () => {
     const getResponse = await GET(get({ cookie }));
     expect(getResponse.status).toBe(200);
     const getBody = await getResponse.json();
-    expect(getBody.settings.limits).toEqual({ claude: 750_000 });
+    expect(getBody.settings.limits).toEqual({ claude: 750_000, "claude~3fa94c0b12de": 300_000 });
+    expect(getBody.settings.accountNames).toEqual({ "claude~3fa94c0b12de": "Work" });
     expect(getBody.timeZone).toBe("UTC");
     expect(getBody.groups).toEqual(expect.arrayContaining([expect.objectContaining({ id: "Work" })]));
   });

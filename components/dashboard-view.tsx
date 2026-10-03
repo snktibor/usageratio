@@ -109,7 +109,12 @@ function ProviderView({
             timeZone={model.timeZone}
             providerId={selected.id}
             providerLabel={selected.label}
-            providers={providers.map(({ id, label }) => ({ id, label }))}
+            providers={providers.map(({ id, label, providerLabel, accountLabel }) => ({
+              id,
+              label,
+              providerLabel,
+              accountLabel,
+            }))}
             onProviderChange={onProviderChange}
             readOnly={model.closed}
           >

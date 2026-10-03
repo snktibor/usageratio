@@ -2,6 +2,7 @@
 
 import { useLocale, useTranslations } from "next-intl";
 import { useId } from "react";
+import { type AccountOption, AccountSelect } from "@/components/account-select";
 import { StopCircleIcon } from "@/components/icons";
 import { StatusLine } from "@/components/status-line";
 import type { EntryStatus } from "@/components/use-official-entry";
@@ -22,7 +23,7 @@ interface GroundTruthInputProps {
   timeZone: string;
   providerId: string;
   providerLabel: string;
-  providers: { id: string; label: string }[];
+  providers: AccountOption[];
   onProviderChange: (providerId: string) => void;
   /** Under the field: the provider's sub-limits, if it has any. */
   children?: React.ReactNode;
@@ -73,6 +74,7 @@ export function GroundTruthInput(props: GroundTruthInputProps) {
     props;
   const fieldId = useId();
   const hintId = useId();
+  const pickerId = useId();
 
   // Left alone, the slider rests on the measured figure (on 0 without a token limit): dragging starts from what is known.
   const sliderFraction = (view.calibrated ? view.quota?.usedFraction : view.measured.usedFraction) ?? 0;
@@ -93,19 +95,9 @@ export function GroundTruthInput(props: GroundTruthInputProps) {
             {t("current_official_consumption")}
           </label>
         )}
-        <label className="flex items-center gap-2 text-sm text-ink-3">
+        <label htmlFor={pickerId} className="flex items-center gap-2 text-sm text-ink-3">
           <span>{t("ai_account")}</span>
-          <select
-            value={providerId}
-            onChange={(event) => onProviderChange(event.target.value)}
-            className="rounded-md border border-rule bg-page px-3 py-2 font-medium text-ink outline-none transition-colors hover:border-ink-3 focus:border-ink-3"
-          >
-            {providers.map((provider) => (
-              <option key={provider.id} value={provider.id}>
-                {provider.label}
-              </option>
-            ))}
-          </select>
+          <AccountSelect id={pickerId} value={providerId} options={providers} onChange={onProviderChange} />
         </label>
       </div>
 

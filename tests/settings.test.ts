@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { getConfig, isValidTimeZone } from "@/lib/config";
 import { getCycle } from "@/lib/cycle";
-import { MAX_PROVIDERS } from "@/lib/providers";
+import { MAX_ACCOUNTS } from "@/lib/providers";
 import {
   buildSettingsView,
   configForProvider,
@@ -32,7 +32,7 @@ const DEFAULTS = settingsFromConfig(config);
 const MONTHLY: UsageSettings = {
   period: "monthly",
   useTokenLimits: true,
-  limits: { claude: 2_000_000, deepseek: 1_250_000 },
+  limits: { claude: 2_000_000, deepseek: 1_250_000, "claude~3fa94c0b12de": 900_000 },
   reset: { weekday: 4, monthDay: 15, hour: 9, minute: 30, timeZone: "America/New_York" },
   showRemaining: false,
   hiddenProviders: ["openai"],
@@ -43,6 +43,7 @@ const MONTHLY: UsageSettings = {
       { id: "opus", name: "Opus", models: ["opus-5", "opus-4"], mode: "share", sharePercent: 30, limit: 2_000_000 },
     ],
   },
+  accountNames: { "claude~3fa94c0b12de": "Work" },
   alerts: {
     webhookUrl: "https://hooks.example.com/alerts",
     thresholds: [25, 50, 90],
@@ -74,6 +75,7 @@ describe("stored settings", () => {
       hiddenProviders: [],
       excludedProviders: {},
       subLimits: {},
+      accountNames: {},
       alerts: { webhookUrl: null, thresholds: [50, 80, 100], perProvider: true, format: "generic", locale: "en" },
     });
     expect(parseStoredSettings(null, DEFAULTS)).toEqual(DEFAULTS);
@@ -97,6 +99,7 @@ describe("stored settings", () => {
       hiddenProviders: [],
       excludedProviders: {},
       subLimits: {},
+      accountNames: {},
       alerts: DEFAULTS.alerts,
     });
   });
@@ -156,6 +159,7 @@ describe("stored settings", () => {
       hiddenProviders: [],
       excludedProviders: {},
       subLimits: {},
+      accountNames: {},
       alerts: DEFAULTS.alerts,
     });
   });
@@ -175,6 +179,7 @@ describe("stored settings", () => {
       hiddenProviders: [],
       excludedProviders: {},
       subLimits: {},
+      accountNames: {},
       // No `alerts` in the document either (it predates the field): it parses to off.
       alerts: DEFAULTS.alerts,
     });
@@ -306,10 +311,11 @@ describe("parseSettingsUpdate", () => {
   const valid = {
     period: "monthly",
     useTokenLimits: true,
-    limits: { claude: 2_000_000, deepseek: 1_250_000 },
+    limits: { claude: 2_000_000, deepseek: 1_250_000, "Claude~3FA94C0B12DE": 900_000 },
     reset: { weekday: 4, monthDay: 15, hour: 9, minute: 30, timeZone: "America/New_York" },
     showRemaining: false,
     hiddenProviders: ["OpenAI", "openai"],
+    accountNames: { "claude~3fa94c0b12de": "  Work ", "claude~0123456789ab": " " },
     excludedProviders: { " Work ": ["claude", "deepseek"], Home: [] },
     subLimits: {
       Claude: [
@@ -373,7 +379,7 @@ describe("parseSettingsUpdate", () => {
     expect(result.ok).toBe(false);
     expect(!result.ok && result.errors).toHaveLength(13);
     expect(!result.ok && result.errors).toContain(
-      `hiddenProviders must be an array of at most ${MAX_PROVIDERS} provider ids`,
+      `hiddenProviders must be an array of at most ${MAX_ACCOUNTS} provider ids`,
     );
     expect(!result.ok && result.errors).toContain("useTokenLimits must be true or false");
     expect(!result.ok && result.errors).toContain("showRemaining must be true or false");
@@ -407,7 +413,7 @@ describe("parseSettingsUpdate", () => {
     ["a hidden provider that is no id", { ...valid, hiddenProviders: ["bad/provider"] }],
     [
       "too many hidden providers",
-      { ...valid, hiddenProviders: Array.from({ length: MAX_PROVIDERS + 1 }, (_, i) => `p${i}`) },
+      { ...valid, hiddenProviders: Array.from({ length: MAX_ACCOUNTS + 1 }, (_, i) => `p${i}`) },
     ],
     ["exclusions that are a list", { ...valid, excludedProviders: [["Work", "claude"]] }],
     ["exclusions of a group that is no id", { ...valid, excludedProviders: { "a/b": ["claude"] } }],
@@ -625,6 +631,7 @@ describe("buildSettingsView", () => {
       providers: [
         { id: "claude", label: "Claude", models: ["claude-fable-5-1"] },
         { id: "deepseek", label: "DeepSeek", models: [] },
+        { id: "claude~3fa94c0b12de", label: "Claude", models: [] },
       ],
       groups: [
         { id: "Work", color: "#ff00aa", hasReports: false },
@@ -649,5 +656,62 @@ describe("buildSettingsView", () => {
     expect(view.settings.limits).toEqual({});
     expect(view.groups).toEqual([]);
     expect(view.timeZone).toBe(config.reset.timeZone);
+  });
+});
+
+describe("accounts in the settings", () => {
+  const WORK = "claude~3fa94c0b12de";
+  const HOME = "claude~0123456789ab";
+  const fable = { id: "fable", name: "Fable", models: ["fable"], mode: "share" as const, sharePercent: 40, limit: 1 };
+
+  it("start an account the panel never saved from its provider's limit and sub-limits", () => {
+    const raw = JSON.stringify({ limits: { claude: 2_000_000, deepseek: 5 }, subLimits: { claude: [fable] } });
+    const effective = resolveConfig(config, raw, ["claude", "deepseek", WORK]);
+    expect(effective.providerLimits[WORK]).toBe(2_000_000);
+    expect(configForProvider(effective, WORK).limit).toBe(2_000_000);
+    expect(effective.subLimits[WORK]).toEqual([fable]);
+    // A copy, not the provider's own list.
+    expect(effective.subLimits[WORK]).not.toBe(effective.subLimits.claude);
+  });
+
+  it("keep an account's own values once the panel saved it, even no sub-limits at all", () => {
+    const raw = JSON.stringify({ limits: { claude: 2_000_000, [WORK]: 300 }, subLimits: { claude: [fable] } });
+    const effective = resolveConfig(config, raw, ["claude", WORK]);
+    expect(effective.providerLimits[WORK]).toBe(300);
+    expect(effective.subLimits[WORK]).toBeUndefined();
+  });
+
+  it("leave an account at the default while its provider has nothing saved either", () => {
+    const effective = resolveConfig(config, JSON.stringify({ limits: { deepseek: 5 } }), ["deepseek", WORK]);
+    expect(effective.providerLimits[WORK]).toBe(config.limit);
+    expect(effective.subLimits[WORK]).toBeUndefined();
+  });
+
+  it("read the stored names leniently: only account ids with a usable name", () => {
+    const raw = JSON.stringify({
+      accountNames: { [WORK]: "  Work   laptop ", [HOME]: "", claude: "Not an account", "x~zz": "Bad", other: 7 },
+    });
+    expect(parseStoredSettings(raw, DEFAULTS).accountNames).toEqual({ [WORK]: "Work laptop" });
+    expect(parseStoredSettings(JSON.stringify({ accountNames: [] }), DEFAULTS).accountNames).toEqual({});
+  });
+
+  it("reject a name for something that is not an account, or one that is too long", () => {
+    const base = parseSettingsUpdate({
+      period: "weekly",
+      useTokenLimits: false,
+      limits: { claude: 1 },
+      reset: { weekday: 1, monthDay: 1, hour: 0, minute: 0, timeZone: "UTC" },
+      showRemaining: true,
+      hiddenProviders: [],
+      excludedProviders: {},
+      subLimits: {},
+      alerts: { webhookUrl: null, thresholds: [50], perProvider: true, format: "generic", locale: "en" },
+    });
+    expect(base.ok && base.update.settings.accountNames).toEqual({});
+    if (!base.ok) throw new Error(base.errors.join("; "));
+    const body = { ...base.update.settings };
+    for (const accountNames of [{ claude: "Work" }, { [WORK]: "x".repeat(41) }, { [WORK]: 7 }, []]) {
+      expect(parseSettingsUpdate({ ...body, accountNames }).ok).toBe(false);
+    }
   });
 });

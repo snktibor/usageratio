@@ -10,7 +10,8 @@
     "copy_aria_label": "{label} másolása",
     "copied_aria": "{label} a vágólapon.",
     "selected_aria": "{label} kijelölve.",
-    "preview_aria": "{label} előnézete"
+    "preview_aria": "{label} előnézete",
+    "no_account": "fiók nélkül"
   },
   "HomePage": {
     "dashboard_updated_prefix": "Frissítve ",
@@ -124,6 +125,7 @@
     "group_already_exists": "Már van „{id}” nevű csoport.",
     "max_groups_reached": "Legfeljebb {maxGroups} csoport vehető fel.",
     "invalid_provider_limit": "A(z) {label} kerete pozitív egész szám legyen, például 500 000.",
+    "invalid_account_name": "A(z) {label} neve legfeljebb {maxLength} karakter lehet.",
     "invalid_group_color": "A(z) „{id}” csoport színe nem érvényes HEX kód (ilyen például a #3987e5).",
     "models_hint_multiple": "A modellazonosító része, vesszővel több is.",
     "models_hint_example": "A modellazonosító része, például: {known}.",
@@ -152,6 +154,10 @@
     "providers_visible_aria": "A dashboardon látható szolgáltatók",
     "providers_last_visible": "Legalább egy szolgáltatónak látszania kell",
     "providers_hidden_explanation": "A kikapcsolt szolgáltató eltűnik a dashboardról és az AI-fiók választóból. A gépek jelentéseit a szerver továbbra is tárolja: visszakapcsolva az előzményekkel együtt tér vissza.",
+    "account_names_heading": "Fiókok",
+    "account_names_explanation": "Az újabb kliens azt is jelenti, melyik Claude Code- vagy Codex-fiókba van bejelentkezve a gép: névtelen kóddal, e-mail-cím nélkül. Így minden fióknak saját kerete és alkerete van; amíg itt nem mented őket, a szolgáltatójáét kapja. Nevezd el a fiókokat, például Munka vagy Saját; addig a kódjuk elejét mutatjuk.",
+    "account_name_aria": "A(z) {code} fiók neve",
+    "account_name_placeholder": "pl. Munka",
     "danger_heading": "Veszélyes műveletek",
     "provider_delete_heading": "Szolgáltató törlése",
     "provider_delete_explanation": "Egy szolgáltatót (például a Claude-ot vagy az OpenAI-t) töröl, minden tárolt jelentésével és beállításával együtt. Csak a fent, a Szolgáltatók között kikapcsolt szolgáltató törölhető.",

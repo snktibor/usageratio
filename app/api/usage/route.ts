@@ -10,7 +10,7 @@ import {
 import { dateInTimeZone, getCycle } from "@/lib/cycle";
 import { demoReadOnly } from "@/lib/demo/mode";
 import { ingestReport } from "@/lib/ingest";
-import { mergeProviderIds } from "@/lib/providers";
+import { baseProviderId, mergeProviderIds } from "@/lib/providers";
 import { hit } from "@/lib/rate-limit";
 import { clientIp, defer } from "@/lib/request-context";
 import { sha256Hex } from "@/lib/security";
@@ -39,7 +39,14 @@ import { loadReportContext } from "@/lib/usage-store";
  * A `groupId` that is not on the settings panel's list is added to it with a
  * random colour (`"groupRegistered": true` in the response).
  * GET with the same Bearer token returns the current cycle and its ccusage
- * `sinceDate`, so clients can build a true cycle-to-date snapshot.
+ * `sinceDate`, so clients can build a true cycle-to-date snapshot. Its
+ * `features` tells a client what this server accepts: with "accounts" a
+ * provider may be reported per logged-in account (`"claude~3fa94c0b12de"`,
+ * see lib/providers.ts); a client only sends those to a server that lists it,
+ * so a newer client keeps working against an older server. Its `providers`
+ * lists the known providers without their accounts: an older client zeroes
+ * these when ccusage finds nothing, and must never be handed an account id
+ * it would mangle into a provider of its own.
  *
  * 201 stored · 200 identical report already stored · 400 bad JSON/payload ·
  * 401 bad token · 403 machine_mismatch (a machine-bound token reporting for
@@ -111,7 +118,8 @@ export const GET = withApiHandler("api/usage", async ({ request }) => {
   return json(
     {
       tokenMode: effective.tokenMode,
-      providers: providerIds,
+      features: ["accounts"],
+      providers: [...new Set(providerIds.map(baseProviderId))],
       cycle: {
         start: cycle.start.toISOString(),
         end: cycle.end.toISOString(),

@@ -9,7 +9,7 @@ import {
   exportFilename,
   parseExportQuery,
 } from "@/lib/export";
-import { mergeProviderIds, providerLabel } from "@/lib/providers";
+import { accountLabel, mergeProviderIds } from "@/lib/providers";
 import { resolveConfig, storedProviderIds, visibleProviderIds } from "@/lib/settings";
 import { loadEvents, loadHistory, loadIndexes } from "@/lib/usage-store";
 
@@ -61,7 +61,7 @@ export const GET = withApiHandler("api/export", async ({ url }) => {
     cycle: windowMs,
     providers: targetProviderIds.map((id) => ({
       id,
-      label: providerLabel(id),
+      label: accountLabel(id, config.accountNames),
       events: (eventsByProvider[id] ?? []).filter((event) => event.ts >= windowMs.startMs && event.ts < windowMs.endMs),
       history: historyByProvider[id] ?? [],
     })),

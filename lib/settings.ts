@@ -8,7 +8,16 @@ import {
   DEFAULT_ALERTS,
   isValidTimeZone,
 } from "@/lib/config";
-import { MAX_PROVIDERS, mergeProviderIds, normalizeProviderId, providerLabel } from "@/lib/providers";
+import {
+  baseProviderId,
+  isAccountId,
+  MAX_ACCOUNT_NAME_LENGTH,
+  MAX_ACCOUNTS,
+  mergeProviderIds,
+  normalizeAccountName,
+  normalizeProviderId,
+  providerLabel,
+} from "@/lib/providers";
 import {
   isSubLimitId,
   MAX_SUB_LIMIT_MODELS,
@@ -77,6 +86,12 @@ export interface UsageSettings {
    * dashboard lists them. See lib/sub-limits.ts.
    */
   subLimits: Record<string, SubLimit[]>;
+  /**
+   * Account id (`claude~3fa94c0b12de`) → the name the panel gave it. An
+   * account without one shows the start of its hash (lib/providers.ts
+   * `labelProviders`).
+   */
+  accountNames: Record<string, string>;
   /**
    * Threshold webhook alerts. `webhookUrl: null` is off; a document saved
    * before this field existed parses to that. See lib/alerts.ts.
@@ -176,6 +191,7 @@ export function settingsFromConfig(config: AppConfig, providerIds: string[] = []
     hiddenProviders: [...config.hiddenProviders],
     excludedProviders: copyExclusions(config.excludedProviders),
     subLimits: copySubLimits(config.subLimits),
+    accountNames: { ...config.accountNames },
     alerts: copyAlerts(config.alerts),
   };
 }
@@ -190,6 +206,7 @@ export function applySettings(config: AppConfig, settings: UsageSettings): AppCo
     hiddenProviders: [...settings.hiddenProviders],
     excludedProviders: copyExclusions(settings.excludedProviders),
     subLimits: copySubLimits(settings.subLimits),
+    accountNames: { ...settings.accountNames },
     alerts: copyAlerts(settings.alerts),
   };
 }
@@ -212,18 +229,27 @@ export function parseStoredSettings(raw: string | null, defaults: UsageSettings)
   const storedExclusions = asRecord(doc.excludedProviders);
   const storedSubLimits = asRecord(doc.subLimits);
   const storedAlerts = asRecord(doc.alerts);
+  const storedAccountNames = asRecord(doc.accountNames);
   const limits = { ...defaults.limits };
   const storedLimits = asRecord(doc.limits);
+  /** The ids the document itself holds a limit for: saved on the panel at least once. */
+  const saved = new Set<string>();
   if (storedLimits) {
-    for (const [rawProvider, rawLimit] of Object.entries(storedLimits).slice(0, MAX_PROVIDERS)) {
+    for (const [rawProvider, rawLimit] of Object.entries(storedLimits).slice(0, MAX_ACCOUNTS)) {
       const providerId = normalizeProviderId(rawProvider);
-      if (providerId && isIntegerIn(rawLimit, 1, MAX_LIMIT)) limits[providerId] = rawLimit;
+      if (providerId && isIntegerIn(rawLimit, 1, MAX_LIMIT)) {
+        limits[providerId] = rawLimit;
+        saved.add(providerId);
+      }
     }
   } else if (isIntegerIn(doc.limit, 1, MAX_LIMIT)) {
     // v1 had one global limit. Apply it to every provider already known; with
     // none known yet (a fresh install) there is nothing to seed it onto.
     for (const providerId of mergeProviderIds(Object.keys(limits))) limits[providerId] = doc.limit;
   }
+
+  const subLimits = storedSubLimits ? readSubLimits(storedSubLimits) : defaults.subLimits;
+  inheritFromProvider(limits, subLimits, saved);
 
   return {
     period: isPeriod(doc.period) ? doc.period : defaults.period,
@@ -248,7 +274,9 @@ export function parseStoredSettings(raw: string | null, defaults: UsageSettings)
       ? readProviderList(doc.hiddenProviders)
       : defaults.hiddenProviders,
     excludedProviders: storedExclusions ? readExclusions(storedExclusions) : defaults.excludedProviders,
-    subLimits: storedSubLimits ? readSubLimits(storedSubLimits) : defaults.subLimits,
+    subLimits,
+    // Documents saved before accounts existed lack the field: no account has a name yet.
+    accountNames: storedAccountNames ? readAccountNames(storedAccountNames) : defaults.accountNames,
     // Documents saved before alerts existed lack the field: they parse to off (webhookUrl: null).
     alerts: storedAlerts ? readAlerts(storedAlerts, defaults.alerts) : defaults.alerts,
   };
@@ -263,6 +291,65 @@ export function resolveConfig(config: AppConfig, rawSettings: string | null, pro
   return applySettings(config, parseStoredSettings(rawSettings, settingsFromConfig(config, providerIds)));
 }
 
+/**
+ * An account the panel has never saved (no limit of its own in the document)
+ * starts from its provider's budget: the limit, and the sub-limits when it has
+ * none of its own. A machine's first report from an account thus keeps the
+ * budget the provider already had. Once the panel saves, the account's own
+ * values are in the document, and they win from then on, even an empty list
+ * of sub-limits. Changes `limits` and `subLimits` in place.
+ */
+function inheritFromProvider(
+  limits: Record<string, number>,
+  subLimits: Record<string, SubLimit[]>,
+  saved: Set<string>,
+): void {
+  for (const providerId of Object.keys(limits)) {
+    if (!isAccountId(providerId) || saved.has(providerId)) continue;
+    const base = baseProviderId(providerId);
+    if (saved.has(base)) limits[providerId] = limits[base]!;
+    if (!Object.hasOwn(subLimits, providerId) && Object.hasOwn(subLimits, base)) {
+      subLimits[providerId] = subLimits[base]!.map((sub) => ({ ...sub, models: [...sub.models] }));
+    }
+  }
+}
+
+/** The stored account names: valid account ids with a valid name, invalid ones skipped. */
+function readAccountNames(stored: Record<string, unknown>): Record<string, string> {
+  const names: Record<string, string> = {};
+  for (const [rawId, rawName] of Object.entries(stored).slice(0, MAX_ACCOUNTS)) {
+    const providerId = normalizeProviderId(rawId);
+    const name = normalizeAccountName(rawName);
+    if (providerId && isAccountId(providerId) && name) names[providerId] = name;
+  }
+  return names;
+}
+
+/** The `accountNames` of the PUT body: a missing field names nothing; a bad entry fails the save. */
+function parseAccountNames(value: unknown, errors: string[]): Record<string, string> {
+  if (value === undefined) return {};
+  const body = asRecord(value);
+  const entries = body ? Object.entries(body) : [];
+  if (!body || entries.length > MAX_ACCOUNTS) {
+    errors.push(`accountNames must be a JSON object of at most ${MAX_ACCOUNTS} accounts`);
+    return {};
+  }
+  const names: Record<string, string> = {};
+  for (const [rawId, rawName] of entries) {
+    const providerId = normalizeProviderId(rawId);
+    if (!providerId || !isAccountId(providerId)) {
+      errors.push(`accountNames.${rawId} is not an account id`);
+      continue;
+    }
+    // An emptied field just takes the name off.
+    if (typeof rawName === "string" && rawName.trim() === "") continue;
+    const name = normalizeAccountName(rawName);
+    if (!name) errors.push(`accountNames.${rawId} must be 1-${MAX_ACCOUNT_NAME_LENGTH} characters`);
+    else names[providerId] = name;
+  }
+  return names;
+}
+
 /** Provider ids retained in a v2 settings document, even while they have no stored reports. */
 export function storedProviderIds(raw: string | null): string[] {
   if (!raw) return [];
@@ -271,7 +358,7 @@ export function storedProviderIds(raw: string | null): string[] {
     const limits = asRecord(document?.limits);
     if (limits) {
       return Object.keys(limits)
-        .slice(0, MAX_PROVIDERS)
+        .slice(0, MAX_ACCOUNTS)
         .flatMap((key) => {
           const id = normalizeProviderId(key);
           return id ? [id] : [];
@@ -335,7 +422,7 @@ function readProviderList(values: unknown[]): string[] {
   for (const value of values) {
     const providerId = normalizeProviderId(value);
     if (providerId && !providers.includes(providerId)) providers.push(providerId);
-    if (providers.length === MAX_PROVIDERS) break;
+    if (providers.length === MAX_ACCOUNTS) break;
   }
   return providers;
 }
@@ -354,8 +441,8 @@ function readExclusions(stored: Record<string, unknown>): Record<string, string[
 
 /** A provider list of the PUT body: every entry must be a valid id. Duplicates collapse. */
 function parseProviderList(value: unknown, field: string, errors: string[]): string[] {
-  if (!Array.isArray(value) || value.length > MAX_PROVIDERS) {
-    errors.push(`${field} must be an array of at most ${MAX_PROVIDERS} provider ids`);
+  if (!Array.isArray(value) || value.length > MAX_ACCOUNTS) {
+    errors.push(`${field} must be an array of at most ${MAX_ACCOUNTS} provider ids`);
     return [];
   }
   const providers: string[] = [];
@@ -437,7 +524,7 @@ function parseSubLimit(input: unknown, field: string, errors?: string[]): SubLim
 /** The stored sub-limits: the valid ones of valid providers, each id once. */
 function readSubLimits(stored: Record<string, unknown>): Record<string, SubLimit[]> {
   const subLimits: Record<string, SubLimit[]> = {};
-  for (const [rawProvider, rawList] of Object.entries(stored).slice(0, MAX_PROVIDERS)) {
+  for (const [rawProvider, rawList] of Object.entries(stored).slice(0, MAX_ACCOUNTS)) {
     const providerId = normalizeProviderId(rawProvider);
     if (!providerId || !Array.isArray(rawList) || Object.hasOwn(subLimits, providerId)) continue;
     const list: SubLimit[] = [];
@@ -453,8 +540,8 @@ function readSubLimits(stored: Record<string, unknown>): Record<string, SubLimit
 function parseSubLimits(value: unknown, errors: string[]): Record<string, SubLimit[]> {
   const body = asRecord(value);
   const entries = body ? Object.entries(body) : [];
-  if (!body || entries.length > MAX_PROVIDERS) {
-    errors.push(`subLimits must be a JSON object of at most ${MAX_PROVIDERS} providers`);
+  if (!body || entries.length > MAX_ACCOUNTS) {
+    errors.push(`subLimits must be a JSON object of at most ${MAX_ACCOUNTS} providers`);
     return {};
   }
   const subLimits: Record<string, SubLimit[]> = {};
@@ -589,8 +676,8 @@ export function parseSettingsUpdate(input: unknown): SettingsParseResult {
     errors.push("limits must be a JSON object");
   } else {
     const entries = Object.entries(rawLimits);
-    if (entries.length < 1 || entries.length > MAX_PROVIDERS) {
-      errors.push(`limits must contain between 1 and ${MAX_PROVIDERS} providers`);
+    if (entries.length < 1 || entries.length > MAX_ACCOUNTS) {
+      errors.push(`limits must contain between 1 and ${MAX_ACCOUNTS} providers`);
     }
     for (const [rawProvider, rawLimit] of entries) {
       const providerId = normalizeProviderId(rawProvider);
@@ -618,6 +705,7 @@ export function parseSettingsUpdate(input: unknown): SettingsParseResult {
   const hiddenProviders = parseProviderList(body.hiddenProviders, "hiddenProviders", errors);
   const excludedProviders = parseExclusions(body.excludedProviders, errors);
   const subLimits = parseSubLimits(body.subLimits, errors);
+  const accountNames = parseAccountNames(body.accountNames, errors);
   const alerts = parseAlertsUpdate(body.alerts, errors);
 
   const groups: GroupDefinition[] = [];
@@ -668,6 +756,7 @@ export function parseSettingsUpdate(input: unknown): SettingsParseResult {
         hiddenProviders,
         excludedProviders,
         subLimits,
+        accountNames,
         alerts,
       },
       groups,

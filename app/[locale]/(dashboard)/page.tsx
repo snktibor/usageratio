@@ -1,6 +1,6 @@
 import { cookies } from "next/headers";
 import { hasLocale } from "next-intl";
-import { setRequestLocale } from "next-intl/server";
+import { getTranslations, setRequestLocale } from "next-intl/server";
 import { Dashboard, type PastSummary } from "@/components/dashboard";
 import { PinGate } from "@/components/pin-gate";
 import { StorageProblem } from "@/components/storage-problem";
@@ -21,11 +21,12 @@ import {
 } from "@/lib/cycle-options";
 import { buildProviderDashboards, type ProviderDashboardModel } from "@/lib/dashboard";
 import { ensureDemoData } from "@/lib/demo/seed";
+import { isSuperseded } from "@/lib/handover";
 import { archivedOfficialEntries, type CycleSummary } from "@/lib/history";
 import { log } from "@/lib/log";
 import { currentOfficialEntries } from "@/lib/official-usage";
 import { PROVIDER_COOKIE } from "@/lib/preferences";
-import { mergeProviderIds, providerLabel } from "@/lib/providers";
+import { labelProviders, mergeProviderIds } from "@/lib/providers";
 import { StorageNotConfiguredError } from "@/lib/redis";
 import {
   NEUTRAL_COLOR,
@@ -63,6 +64,9 @@ interface DashboardData {
  */
 async function loadDashboard(requestedStartMs: number | null): Promise<DashboardData> {
   const now = currentTime();
+  // Labels a provider listed next to its own accounts (lib/providers.ts `labelProviders`).
+  const tCommon = await getTranslations("Common");
+  const unaccounted = tCommon("no_account");
   // Demo mode only: reseeds the synthetic data once it has gone stale.
   await ensureDemoData(now);
   const indexes = await loadIndexes();
@@ -108,13 +112,17 @@ async function loadDashboard(requestedStartMs: number | null): Promise<Dashboard
   const { selected } = selection;
   const isPrevious =
     selected.startMs === previousCycle.start.getTime() && selected.endMs === previousCycle.end.getTime();
-  const store = { eventsByProvider, groups, machines: indexes.machines };
+  // A machine's row of a provider it handed over to its accounts (lib/handover.ts) is not a silent machine there.
+  const machines = indexes.machines.filter(
+    (machine) => !isSuperseded(indexes.handovers, machine.providerId, machine.machineId, machine.lastSeenAt),
+  );
+  const store = { eventsByProvider, groups, machines };
   const colors = resolveGroupColors(groups);
 
   let providers: ProviderDashboardModel[] = [];
   let summaries: PastSummary[] = [];
   if (selected.kind === "current") {
-    providers = buildProviderDashboards(now, config, providerIds, store, officialUsage);
+    providers = buildProviderDashboards(now, config, providerIds, store, officialUsage, undefined, unaccounted);
   } else if (selected.kind === "detail") {
     const window = {
       cycle: asCycle(selected),
@@ -129,11 +137,16 @@ async function loadDashboard(requestedStartMs: number | null): Promise<Dashboard
       { ...store, machines: [] },
       archivedOfficialEntries(historyByProvider, selected),
       window,
+      unaccounted,
     );
   } else {
-    summaries = visibleProviderIds(config, providerIds).map((providerId) => ({
+    const visible = visibleProviderIds(config, providerIds);
+    const labels = labelProviders(visible, config.accountNames, unaccounted);
+    summaries = visible.map((providerId) => ({
       id: providerId,
-      label: providerLabel(providerId),
+      label: labels[providerId]!.label,
+      providerLabel: labels[providerId]!.provider,
+      accountLabel: labels[providerId]!.account,
       summary: (historyByProvider[providerId] ?? []).find((entry) => entry.start === selected.startMs) ?? null,
     }));
   }
