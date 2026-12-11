@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.15.1](https://github.com/snktibor/usageratio/compare/v0.15.0...v0.15.1) (2026-12-11)
+
+
+### Bug Fixes
+
+* **macos:** trust the higher figure of one weekly window over an idle status line ([#119](https://github.com/snktibor/usageratio/issues/119)) ([5256d32](https://github.com/snktibor/usageratio/commit/5256d325667d9de168068e57ab5187fb57b066d5))
+
 ## [0.15.0](https://github.com/snktibor/usageratio/compare/v0.14.0...v0.15.0) (2026-11-28)
 
 
