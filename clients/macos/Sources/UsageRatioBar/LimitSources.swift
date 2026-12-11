@@ -30,11 +30,12 @@ enum LimitSources {
         }.value
     }
 
-    /// The later of the status line's snapshot and T3 Code's log, so both ways of running Claude count.
+    /// The status line's snapshot or T3 Code's log, whichever `LimitsSnapshot.preferred` trusts,
+    /// so both ways of running Claude count.
     static func claude(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> SourceReading {
         let statusLine = claudeStatusLine(home: home)
         let t3 = claudeT3(home: home)
-        guard let snapshot = LimitsSnapshot.newest(statusLine.snapshot, t3.snapshot) else {
+        guard let snapshot = LimitsSnapshot.preferred(statusLine.snapshot, t3.snapshot) else {
             return statusLine.fileDate != nil ? statusLine : t3
         }
         return snapshot == t3.snapshot ? t3 : statusLine

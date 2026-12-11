@@ -94,11 +94,28 @@ private func t3Line(_ stamp: String, _ windows: String, provider: String = "clau
     #expect(T3ClaudeLimits.latest(inLog: #"[garbage] {"rate_limit_event":1,"claudeAgent":2}"#) == nil)
 }
 
-@Test func newestPicksTheLaterSnapshot() {
+@Test func preferredPicksTheLaterSnapshot() {
     let old = LimitsSnapshot(providerId: "claude", weekly: nil, fiveHour: nil, observedAt: Date(timeIntervalSince1970: 1))
     let new = LimitsSnapshot(providerId: "claude", weekly: nil, fiveHour: nil, observedAt: Date(timeIntervalSince1970: 2))
-    #expect(LimitsSnapshot.newest(old, new) == new)
-    #expect(LimitsSnapshot.newest(new, old) == new)
-    #expect(LimitsSnapshot.newest(nil, old) == old)
-    #expect(LimitsSnapshot.newest(nil, nil) == nil)
+    #expect(LimitsSnapshot.preferred(old, new) == new)
+    #expect(LimitsSnapshot.preferred(new, old) == new)
+    #expect(LimitsSnapshot.preferred(nil, old) == old)
+    #expect(LimitsSnapshot.preferred(nil, nil) == nil)
+}
+
+@Test func preferredKeepsTheHigherFigureOfOneWeeklyWindow() {
+    let reset = Date(timeIntervalSince1970: 1_797_073_200)
+    func reading(_ percent: Double, resetsAt: Date = reset, at seconds: TimeInterval) -> LimitsSnapshot {
+        LimitsSnapshot(
+            providerId: "claude", weekly: LimitWindow(usedPercent: percent, resetsAt: resetsAt), fiveHour: nil,
+            observedAt: Date(timeIntervalSince1970: seconds))
+    }
+    // An idle session's status line: an older figure under a fresh observed_at.
+    let t3 = reading(57, at: 100)
+    let staleStatusLine = reading(47, resetsAt: reset.addingTimeInterval(60), at: 200)
+    #expect(LimitsSnapshot.preferred(staleStatusLine, t3) == t3)
+    #expect(LimitsSnapshot.preferred(t3, staleStatusLine) == t3)
+    // A new window (a real reset) still goes to the later reading.
+    let nextWeek = reading(2, resetsAt: reset.addingTimeInterval(7 * 86_400), at: 300)
+    #expect(LimitsSnapshot.preferred(t3, nextWeek) == nextWeek)
 }

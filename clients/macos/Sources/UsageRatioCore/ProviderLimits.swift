@@ -27,12 +27,23 @@ public struct LimitsSnapshot: Equatable, Sendable {
         self.observedAt = observedAt
     }
 
-    /// Of two readings of the same provider, the one seen later.
-    public static func newest(_ a: LimitsSnapshot?, _ b: LimitsSnapshot?) -> LimitsSnapshot? {
+    /// Of two readings of the same provider, the one to trust: the higher weekly figure when both
+    /// read the same weekly window, else the one seen later. Within one window usage only grows,
+    /// and an idle Claude Code session keeps re-running its status line with the figure of its
+    /// last request under a fresh `observed_at`: taken as newer, it read as a reset to the server.
+    public static func preferred(_ a: LimitsSnapshot?, _ b: LimitsSnapshot?) -> LimitsSnapshot? {
         guard let a else { return b }
         guard let b else { return a }
+        if let wa = a.weekly, let wb = b.weekly, abs(wa.resetsAt.timeIntervalSince(wb.resetsAt)) <= sameWindowTolerance,
+           wa.usedPercent != wb.usedPercent
+        {
+            return wb.usedPercent > wa.usedPercent ? b : a
+        }
         return b.observedAt > a.observedAt ? b : a
     }
+
+    /// Two readings whose resets are this close read one window (the server's RESET_TOLERANCE_MS).
+    private static let sameWindowTolerance: TimeInterval = 15 * 60
 }
 
 private func number(_ value: Any?) -> Double? {
