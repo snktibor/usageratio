@@ -96,6 +96,11 @@ export interface StatusProvider {
   machines: StatusMachine[];
   /** The newest report of any machine counted for it this cycle; null before the first one. */
   lastReportAt: string | null;
+  /**
+   * The provider's own 5-hour window as a client last read it (lib/five-hour.ts), as the dashboard shows it:
+   * null without a reading or with the settings' switch off. Once `resetsAt` has passed, no window is running.
+   */
+  fiveHour: { percent: number; resetsAt: string; observedAt: string } | null;
 }
 
 export interface StatusPayload {
@@ -173,6 +178,11 @@ function providerStatus(provider: ProviderDashboardModel): StatusProvider {
         lastReportAt: iso(machine.lastSeenAt),
       })),
     lastReportAt: lastSeen > 0 ? iso(lastSeen) : null,
+    fiveHour: provider.fiveHour && {
+      percent: Math.round(provider.fiveHour.usedPercent * 100) / 100,
+      resetsAt: iso(provider.fiveHour.resetsAtMs),
+      observedAt: iso(provider.fiveHour.observedAtMs),
+    },
   };
 }
 
@@ -219,7 +229,7 @@ export async function loadStatus(store: TenantStore): Promise<StatusPayload> {
     now,
     config,
     providerIds,
-    { eventsByProvider, groups, machines: indexes.machines, resets: indexes.resets },
+    { eventsByProvider, groups, machines: indexes.machines, resets: indexes.resets, fiveHour: indexes.fiveHour },
     officialUsage,
   );
 

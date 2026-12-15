@@ -4,6 +4,7 @@ import { GET } from "@/app/api/status/route";
 import { POST as postUsage } from "@/app/api/usage/route";
 import { getConfig } from "@/lib/config";
 import { getCycle } from "@/lib/cycle";
+import { serializeFiveHour } from "@/lib/five-hour";
 import { ingestReport } from "@/lib/ingest";
 import { getRedis } from "@/lib/redis";
 import { restartOverride } from "@/lib/resets";
@@ -240,6 +241,28 @@ describe("GET /api/status", () => {
     });
     const claude = body.providers.find((provider) => provider.id === "claude");
     expect(claude?.machines[0]?.percent).toBeNull();
+  });
+
+  it("states the 5-hour window a client last read, unless the settings hide it", async () => {
+    await report(2500);
+    expect(((await (await GET(get())).json()) as StatusPayload).providers[0]?.fiveHour).toBeNull();
+
+    const observedAtMs = Date.now() - 60_000;
+    const resetsAtMs = observedAtMs + 3 * 3_600_000;
+    await getRedis().hset(KEYS.fiveHour, {
+      claude: serializeFiveHour({ usedPercent: 61.456, resetsAtMs, observedAtMs }),
+    });
+    const claude = ((await (await GET(get())).json()) as StatusPayload).providers.find(
+      (provider) => provider.id === "claude",
+    );
+    expect(claude?.fiveHour).toEqual({
+      percent: 61.46,
+      resetsAt: new Date(resetsAtMs).toISOString(),
+      observedAt: new Date(observedAtMs).toISOString(),
+    });
+
+    await seedSettings({ showFiveHour: false });
+    expect(((await (await GET(get())).json()) as StatusPayload).providers[0]?.fiveHour).toBeNull();
   });
 
   it("serves a read token, which POST /api/usage refuses with 403 read_only_token", async () => {
