@@ -286,7 +286,8 @@ times are ISO 8601. `v` only changes for a breaking change — new fields are ad
       "subLimits": [{ "id": "fable", "name": "Fable", "percent": 80.1, "source": "provider", "status": "warning" }],
       "groups": [{ "id": "Personal", "percent": 41.6, "tokens": 27466667 }],
       "machines": [{ "id": "mac-studio", "groupId": "Personal", "percent": 33.3, "tokens": 22000000, "lastReportAt": "…" }],
-      "lastReportAt": "2026-10-07T09:00:04.000Z"
+      "lastReportAt": "2026-10-07T09:00:04.000Z",
+      "fiveHour": { "percent": 61.5, "resetsAt": "2026-10-07T11:40:00.000Z", "observedAt": "2026-10-07T09:05:00.000Z" }
     }
   ]
 }
@@ -316,6 +317,10 @@ times are ISO 8601. `v` only changes for a breaking change — new fields are ad
   and its group may be missing from `groups`.
 - `lastReportAt` — the newest report of any machine counted for the provider, even from before this
   cycle.
+- `fiveHour` — the provider's own 5-hour window, as a client last read it and sent it with an
+  [official report](#post-apiofficial-usagereport): `percent` used, when the window `resetsAt`, and when
+  it was read (`observedAt`). `null` without a reading, or with the dashboard's 5-hour switch off. Once
+  `resetsAt` has passed, no window is running until the next reading tells of one.
 
 The full example is `clients/tests/fixtures/status-v1.json`, the contract both the server's tests
 (`tests/integration/status.test.ts`) and the app's own check against.
