@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.16.0](https://github.com/snktibor/usageratio/compare/v0.15.0...v0.16.0) (2026-12-15)
+
+
+### Features
+
+* **status:** add the 5-hour window to the status payload ([#123](https://github.com/snktibor/usageratio/issues/123)) ([04b8d7f](https://github.com/snktibor/usageratio/commit/04b8d7f9d2bff668f0e854316af915ae24c05f82))
+
+
+### Bug Fixes
+
+* **macos:** trust the higher figure of one weekly window over an idle status line ([#119](https://github.com/snktibor/usageratio/issues/119)) ([5256d32](https://github.com/snktibor/usageratio/commit/5256d325667d9de168068e57ab5187fb57b066d5))
+
 ## [0.15.0](https://github.com/snktibor/usageratio/compare/v0.14.0...v0.15.0) (2026-11-28)
 
 
